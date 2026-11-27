@@ -310,7 +310,7 @@ def connect(page, dry_run=False):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--profile", default="Default", help='Chrome profile folder, e.g. "Profile 1"')
+    ap.add_argument("--profile", default="Profile 26", help='Chrome profile folder, e.g. "Profile 26"')
     ap.add_argument("--limit", type=int, default=20, help="max requests this run (LinkedIn caps ~100/week)")
     ap.add_argument("--min-delay", type=float, default=20)
     ap.add_argument("--max-delay", type=float, default=120)

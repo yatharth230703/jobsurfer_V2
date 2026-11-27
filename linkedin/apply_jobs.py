@@ -296,14 +296,13 @@ Rules:
 Reply as JSON: {{"answer": string or null, "job_specific": true or false}}"""
 
 
-def gemini_json(prompt, pdf):
-    """Gemini with the resume PDF inline; returns the parsed JSON reply, or None if every model failed."""
+def gemini_json(prompt, pdf=None):
+    """Gemini (with the resume PDF inline, if given); returns the parsed JSON reply, or None if every model failed."""
     key = env("GEMINI_API_KEY")
     if not key:
         return None
-    body = {"contents": [{"parts": [{"inline_data": {"mime_type": "application/pdf",
-                                                     "data": base64.b64encode(pdf.read_bytes()).decode()}},
-                                    {"text": prompt}]}],
+    parts = [{"inline_data": {"mime_type": "application/pdf", "data": base64.b64encode(pdf.read_bytes()).decode()}}] if pdf else []
+    body = {"contents": [{"parts": parts + [{"text": prompt}]}],
             "generationConfig": {"responseMimeType": "application/json"}}
     for attempt in range(2):
         for model in GEMINI_MODELS:  # 503 "high demand" is common; fall through to the next model
