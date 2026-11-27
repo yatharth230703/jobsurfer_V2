@@ -26,3 +26,8 @@ debug/
 
 # question bank write lock
 *.lock
+
+# jobsurfer run state (pids of background bots)
+run/
+build/
+*.egg-info/

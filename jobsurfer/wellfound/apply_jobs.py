@@ -16,19 +16,19 @@ import csv
 import json
 import random
 import re
-import sys
 import time
 import urllib.request
-from pathlib import Path
 
 from playwright.sync_api import TimeoutError as PWTimeout, sync_playwright
 
-HERE = Path(__file__).parent
-sys.path.insert(0, str(HERE.parent / "linkedin"))
-import send_request as sr  # noqa: E402  human mouse/scroll helpers, profile copy
-import apply_jobs as li  # noqa: E402  env(), SEARCH_QUERIES, title_matches, answer(), resume_for
+from jobsurfer import HOME, PROFILE
+
+HERE = HOME / "wellfound"
+from jobsurfer.linkedin import send_request as sr  # noqa: E402  human mouse/scroll helpers, profile copy
+from jobsurfer.linkedin import apply_jobs as li  # noqa: E402  env(), SEARCH_QUERIES, title_matches, answer(), resume_for
 
 APPLIED_LOG = HERE / "applied_log.csv"
+sr.LOCAL_DATA = HERE / "chrome_data"  # own profile copy, so it can run beside the LinkedIn bots
 ANSWERS_LOG = HERE / "answers_log.csv"  # every question + the answer sent, so the AI notes can be reviewed
 RETRY_STATUSES = ("error", "timeout", "unknown_question", "form_error", "no_button", "ai_error")
 GEMINI_MODELS = ("gemini-2.5-flash", "gemini-flash-latest", "gemini-flash-lite-latest")
@@ -242,7 +242,7 @@ def apply_job(page, job, dry_run):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--profile", default="Profile 26")
+    ap.add_argument("--profile", default=PROFILE)
     ap.add_argument("--limit", type=int, default=15, help="max applications this run")
     ap.add_argument("--min-delay", type=float, default=30)
     ap.add_argument("--max-delay", type=float, default=120)
@@ -269,7 +269,7 @@ def main():
         page.goto("https://wellfound.com/jobs", wait_until="domcontentloaded")
         sr.pause(3, 5)
         if "/login" in page.url or page.locator('a:text-is("Log in")').count():
-            input("Log in to Wellfound in the opened window, then press Enter...")
+            sr.wait_for_login("Wellfound")
         try:
             for query in queries:
                 if applied >= args.limit:

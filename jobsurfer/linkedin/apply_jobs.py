@@ -15,29 +15,19 @@ import contextlib
 import csv
 import fcntl
 import json
-import os
 import random
 import re
 import time
 import urllib.parse as up
 import urllib.request
-from pathlib import Path
 
 from playwright.sync_api import TimeoutError as PWTimeout, sync_playwright
 
-import send_request as sr  # human mouse/scroll helpers, profile copy, session checks
+from jobsurfer import HOME, PROFILE, env
+from . import send_request as sr  # human mouse/scroll helpers, profile copy, session checks
 
-HERE = Path(__file__).parent
-
-
-def env(key):
-    """KEY=value from the project-root .env (gitignored), falling back to the real environment."""
-    f = HERE.parent / ".env"
-    for line in (f.read_text().splitlines() if f.exists() else []):
-        k, _, v = line.partition("=")
-        if k.strip() == key:
-            return v.strip().strip("'\"")
-    return os.environ.get(key, "")
+HERE = HOME / "linkedin"
+FOUND_CSV = HERE / "found_jobs.csv"  # linkedin-search output: matching jobs, nothing applied
 
 
 PHONE = env("PHONE")  # no phone set -> phone questions count as unknown and the application is skipped
@@ -525,6 +515,19 @@ def load_external():
     return {str(r[5]).rstrip("/").rsplit("/", 1)[-1] for r in load_workbook(EXTERNAL_XLSX).active.iter_rows(min_row=2, values_only=True) if r[5]}
 
 
+FOUND_COLS = ["found_on", "title", "company", "location", "easy_apply", "url", "search_query", "resume"]
+
+
+def load_found():
+    return {r["url"].rstrip("/").rsplit("/", 1)[-1] for r in csv.DictReader(open(FOUND_CSV))} if FOUND_CSV.exists() else set()
+
+
+def save_found(job, query):
+    _append(FOUND_CSV, FOUND_COLS, [time.strftime("%Y-%m-%d %H:%M"), job["title"], job["company"], job["location"],
+                                    "yes" if job["easy"] else "no", f"https://www.linkedin.com/jobs/view/{job['id']}/",
+                                    query, resume_for(job["title"])])
+
+
 def save_external(job, query):
     _xlsx_append(EXTERNAL_XLSX, "External jobs", EXTERNAL_COLS,
                  [time.strftime("%Y-%m-%d %H:%M"), job["title"], job["company"], job["location"], query,
@@ -897,19 +900,22 @@ def search_url(query, mode):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--profile", default="Profile 26")
+    ap.add_argument("--profile", default=PROFILE)
     ap.add_argument("--limit", type=int, default=20, help="max applications this run")
     ap.add_argument("--min-delay", type=float, default=30)
     ap.add_argument("--max-delay", type=float, default=120)
     ap.add_argument("--pages", type=int, default=3, help="result pages to read per search (25 jobs each)")
     ap.add_argument("--dry-run", action="store_true", help="fill forms up to 'Submit application', then discard")
+    ap.add_argument("--search-only", action="store_true", help=f"apply to nothing; save matching jobs to {FOUND_CSV} (--limit = jobs to save)")
     ap.add_argument("--selftest", action="store_true")
     ap.add_argument("--backfill", action="store_true", help="add past applications missing from applied_jobs.xlsx, then exit")
     args = ap.parse_args()
     if args.selftest:
         return selftest()
 
-    done, seen, external = load_done(), set(), load_external()
+    done, seen, external, found = load_done(), set(), load_external(), load_found()
+    if args.search_only:
+        print(f"Saving matching jobs to {FOUND_CSV}")
     searches = [(q, m) for q in SEARCH_QUERIES for m in ("ncr", "remote")]
     random.shuffle(searches)
     sr.prepare_profile(args.profile)
@@ -925,7 +931,7 @@ def main():
         page = ctx.pages[0] if ctx.pages else ctx.new_page()
         page.goto("https://www.linkedin.com/feed/")
         if any(k in page.url for k in ("/login", "/authwall", "/uas/", "/checkpoint/")):
-            input("Log in to LinkedIn in the opened window, then press Enter...")
+            sr.wait_for_login("LinkedIn")
         if args.backfill:
             return backfill(page, ctx)
         sr.read_profile(page)
@@ -946,6 +952,16 @@ def main():
                     jobs = [j for j in page.evaluate(CARDS_JS) if j["id"] not in seen]
                     seen.update(j["id"] for j in jobs)
                     fits = [j for j in jobs if not j["applied"] and title_matches(j["title"]) and location_ok(j["location"], mode)]
+                    if args.search_only:
+                        new = [j for j in fits if j["id"] not in found][: args.limit - applied]
+                        for j in new:
+                            save_found(j, f"{query} / {mode}")
+                            found.add(j["id"])
+                        applied += len(new)
+                        print(f"[{query} / {mode} p{page_no}] {len(jobs)} new cards, {len(new)} matching jobs saved")
+                        if applied >= args.limit or page_no == args.pages or not next_page(page):
+                            break
+                        continue
                     for j in fits:
                         if not j["easy"] and j["id"] not in external:
                             save_external(j, f"{query} / {mode}")
@@ -1018,7 +1034,8 @@ def main():
         except sr.SessionLost as e:
             print(f"Session lost ({e}); stopping.")
         finally:
-            print(f"\nDone: {applied} {'dry-run forms completed' if args.dry_run else 'applications'} this run.")
+            what = "jobs saved to " + str(FOUND_CSV) if args.search_only else "dry-run forms completed" if args.dry_run else "applications"
+            print(f"\nDone: {applied} {what} this run.")
             ctx.close()
 
 

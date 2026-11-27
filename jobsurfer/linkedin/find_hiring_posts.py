@@ -18,13 +18,14 @@ import re
 import time
 import urllib.parse as up
 from datetime import datetime, timedelta
-from pathlib import Path
 
 from playwright.sync_api import TimeoutError as PWTimeout, sync_playwright
 
-import send_request as sr
+from . import send_request as sr
 
-HERE = Path(__file__).parent
+from jobsurfer import HOME, PROFILE
+
+HERE = HOME / "linkedin"
 POSTS_XLSX = HERE / "hiring_posts.xlsx"
 SEARCH_LOG = HERE / "post_searches.csv"
 
@@ -220,7 +221,7 @@ def log_search(term, query, cards, kept):
 # ---------------- main ----------------
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--profile", default="Profile 26")
+    ap.add_argument("--profile", default=PROFILE)
     ap.add_argument("--searches", type=int, default=10, help=f"searches this run ({len(TERMS)} terms in the bank)")
     ap.add_argument("--scrolls", type=int, default=6, help="scroll rounds per search (~10 posts each)")
     ap.add_argument("--min-delay", type=float, default=15)
@@ -247,7 +248,7 @@ def main():
         page = ctx.pages[0] if ctx.pages else ctx.new_page()
         page.goto("https://www.linkedin.com/feed/")
         if any(k in page.url for k in ("/login", "/authwall", "/uas/", "/checkpoint/")):
-            input("Log in to LinkedIn in the opened window, then press Enter...")
+            sr.wait_for_login("LinkedIn")
         sr.read_profile(page)
 
         try:

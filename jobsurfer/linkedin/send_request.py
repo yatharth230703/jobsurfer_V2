@@ -1,16 +1,24 @@
 
 import argparse
 import csv
+import functools
+import hashlib
 import random
 import re
 import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
 import time
 from pathlib import Path
 
 from playwright.sync_api import TimeoutError as PWTimeout, sync_playwright
 
-HERE = Path(__file__).parent
-DATA_DIR = HERE.parent / "profile_data"
+from jobsurfer import HOME, PROFILE
+
+HERE = HOME / "linkedin"
+DATA_DIR = HOME / "profile_data"
 SENT_LOG = HERE / "sent_log.csv"
 LOCAL_DATA = HERE / "chrome_data"
 CHROME_DIR = Path.home() / "Library/Application Support/Google/Chrome"
@@ -58,10 +66,76 @@ def prepare_profile(profile):
     if not src.exists():
         raise SystemExit(f"No Chrome profile '{profile}' in {CHROME_DIR}")
     print(f"Copying Chrome profile '{profile}' -> {LOCAL_DATA} (one-time)...")
-    LOCAL_DATA.mkdir(exist_ok=True)
+    LOCAL_DATA.mkdir(parents=True, exist_ok=True)
     shutil.copy2(CHROME_DIR / "Local State", LOCAL_DATA / "Local State")
     shutil.copytree(src, LOCAL_DATA / profile, symlinks=True,
                     ignore=shutil.ignore_patterns("*Cache*", "Service Worker", "Singleton*", "*.lock"))
+    import_cookies(profile)
+
+
+@functools.cache  # one Keychain prompt per process, however many copies get filled
+def real_cookies(profile):
+    """The real profile's cookies, decrypted. Chrome 158+ silently drops every cookie in a copied profile
+    (they no longer decrypt there), so logins have to be re-added through Playwright, which re-encrypts them."""
+    r = subprocess.run(["security", "find-generic-password", "-w", "-s", "Chrome Safe Storage"], capture_output=True, text=True)
+    if r.returncode:
+        raise SystemExit("macOS didn't hand over Chrome's cookie key (the Keychain prompt was denied or closed).\n"
+                         "Run `jobsurfer init` again and click Allow (or Always Allow) on the prompt.")
+    pw = r.stdout.strip()
+    key = hashlib.pbkdf2_hmac("sha1", pw.encode(), b"saltysalt", 1003, 16).hex()
+    with tempfile.TemporaryDirectory() as t:
+        db = Path(t) / "Cookies"
+        shutil.copy2(CHROME_DIR / profile / "Cookies", db)
+        con = sqlite3.connect(db)
+        hashed = int(con.execute("select value from meta where key='version'").fetchone()[0]) >= 24  # value starts with sha256(host)
+        rows = con.execute("select host_key, name, value, encrypted_value, path, expires_utc, has_expires, is_secure,"
+                           " is_httponly, samesite, top_frame_site_key from cookies").fetchall()
+        con.close()
+    out, now = [], time.time()
+    for host, name, value, enc, path, exp, has_exp, secure, http, same, partition in rows:
+        expires = exp / 1e6 - 11644473600 if has_exp else -1  # Chrome counts microseconds from 1601
+        if partition or (has_exp and expires < now):
+            continue  # partitioned third-party cookies aren't logins
+        if enc[:3] == b"v10":
+            r = subprocess.run(["openssl", "enc", "-d", "-aes-128-cbc", "-K", key, "-iv", "20" * 16], input=enc[3:], capture_output=True)
+            if r.returncode:
+                continue
+            value = r.stdout[32 if hashed else 0:].decode("utf-8", "replace")
+        c = {"name": name, "value": value, "secure": bool(secure), "httpOnly": bool(http), "expires": expires,
+             "sameSite": "None" if same == 0 and secure else "Strict" if same == 2 else "Lax"}
+        c.update({"domain": host, "path": path} if host.startswith(".") else {"url": f"{'https' if secure else 'http'}://{host}{path}"})
+        out.append(c)
+    return out
+
+
+def import_cookies(profile):
+    """Copy the real profile's logins into LOCAL_DATA's copy of it."""
+    cookies, ok = real_cookies(profile), 0
+    with sync_playwright() as p:
+        ctx, _ = launch(p, profile)
+        for c in cookies:
+            try:
+                ctx.add_cookies([c])  # one at a time: a single odd cookie must not sink the rest
+                ok += 1
+            except Exception:
+                pass
+        ctx.close()
+    print(f"  {ok}/{len(cookies)} cookies (logins) copied in")
+
+
+def wait_for_login(site):
+    """Logged out: ask in a terminal; in the background there's no one to ask, so stop with the fix."""
+    if not sys.stdin.isatty():
+        raise SystemExit(f"Not logged in to {site}. Run `jobsurfer login {site.lower()}`, log in, close the window, then start the bot again.")
+    input(f"Log in to {site} in the opened window, then press Enter...")
+
+
+def launch(p, profile):
+    """Chrome on this bot's profile copy (real Keychain, so the copied cookies decrypt)."""
+    ctx = p.chromium.launch_persistent_context(
+        str(LOCAL_DATA), channel="chrome", headless=False,
+        args=[f"--profile-directory={profile}"], no_viewport=True, ignore_default_args=["--use-mock-keychain"])
+    return ctx, (ctx.pages[0] if ctx.pages else ctx.new_page())
 
 
 # ---------- human-like behaviour ----------
@@ -310,7 +384,7 @@ def connect(page, dry_run=False):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--profile", default="Profile 26", help='Chrome profile folder, e.g. "Profile 26"')
+    ap.add_argument("--profile", default=PROFILE, help='Chrome profile folder, e.g. "Profile 26"')
     ap.add_argument("--limit", type=int, default=20, help="max requests this run (LinkedIn caps ~100/week)")
     ap.add_argument("--min-delay", type=float, default=20)
     ap.add_argument("--max-delay", type=float, default=120)
@@ -337,7 +411,7 @@ def main():
         page = ctx.pages[0] if ctx.pages else ctx.new_page()
         page.goto("https://www.linkedin.com/feed/")
         if any(k in page.url for k in ("/login", "/authwall", "/uas/", "/checkpoint/")):
-            input("Log in to LinkedIn in the opened window, then press Enter...")
+            wait_for_login("LinkedIn")
         read_profile(page)  # warm up on the feed first
 
         for i, (url, name) in enumerate(todo, 1):

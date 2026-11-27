@@ -25,10 +25,11 @@ from urllib.parse import quote
 
 from playwright.sync_api import TimeoutError as PWTimeout, sync_playwright
 
-HERE = Path(__file__).parent
-sys.path.insert(0, str(HERE.parent / "linkedin"))
-import send_request as sr  # noqa: E402  human mouse/scroll helpers, profile copy, session checks
-import apply_jobs as li  # noqa: E402  SEARCH_QUERIES, title_matches, answer, NCR_PLACES
+from jobsurfer import HOME, PROFILE
+
+HERE = HOME / "naukri"
+from jobsurfer.linkedin import send_request as sr  # noqa: E402  human mouse/scroll helpers, profile copy, session checks
+from jobsurfer.linkedin import apply_jobs as li  # noqa: E402  SEARCH_QUERIES, title_matches, answer, NCR_PLACES
 
 sr.LOCAL_DATA = HERE / "chrome_data"  # Naukri's own profile copy, separate from LinkedIn's
 APPLIED_LOG = HERE / "applied_log.csv"
@@ -237,7 +238,7 @@ class DailyLimit(Exception):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--profile", default="Profile 26")
+    ap.add_argument("--profile", default=PROFILE)
     ap.add_argument("--limit", type=int, default=20, help="max applications this run (Naukri caps ~50/day)")
     ap.add_argument("--pages", type=int, default=2, help="result pages per search (20 jobs each)")
     ap.add_argument("--days", type=int, default=7, help="only jobs posted in the last N days")
@@ -264,7 +265,7 @@ def main():
         page.goto("https://www.naukri.com/mnjuser/homepage", wait_until="domcontentloaded")
         sr.pause(3, 5)
         if "login" in page.url:
-            input("Log in to Naukri in the opened window, then press Enter...")
+            sr.wait_for_login("Naukri")
         try:
             for query, mode in searches:
                 if applied >= args.limit:
