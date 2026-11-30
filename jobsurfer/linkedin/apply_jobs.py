@@ -13,13 +13,18 @@ import argparse
 import base64
 import contextlib
 import csv
-import fcntl
 import json
 import random
 import re
 import time
 import urllib.parse as up
 import urllib.request
+import sys
+
+if sys.platform == "win32":
+    import msvcrt
+else:
+    import fcntl
 
 from playwright.sync_api import TimeoutError as PWTimeout, sync_playwright
 
@@ -201,8 +206,21 @@ def bank_answer(q, opts=()):
 def _bank_lock():
     """Bots run in parallel (LinkedIn + Naukri): serialise load-modify-save so no row is lost."""
     with open(QUESTION_BANK.with_suffix(".lock"), "w") as f:
-        fcntl.flock(f, fcntl.LOCK_EX)
-        yield
+        if sys.platform != "win32":
+            fcntl.flock(f, fcntl.LOCK_EX)
+            yield
+            return
+        while True:
+            try:
+                msvcrt.locking(f.fileno(), msvcrt.LK_LOCK, 1)  # gives up after ~10s, so keep waiting
+                break
+            except OSError:
+                pass
+        try:
+            yield
+        finally:
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
 
 
 def _sheet(wb, title, cols):
