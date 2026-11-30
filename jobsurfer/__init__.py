@@ -1,6 +1,11 @@
 """Job-search bots (LinkedIn, Naukri, Wellfound). All data lives in HOME, never inside the installed package."""
 import os
+import sys
 from pathlib import Path
+
+if sys.platform == "win32" and os.environ.get("JOBSURFER_AWAKE"):  # set by `jobsurfer <bot>`; Windows' caffeinate
+    import ctypes
+    ctypes.windll.kernel32.SetThreadExecutionState(0x80000001)  # ES_CONTINUOUS | ES_SYSTEM_REQUIRED, until exit
 
 HOME = Path(os.environ.get("JOBSURFER_HOME", "~/jobsurfer")).expanduser()
 

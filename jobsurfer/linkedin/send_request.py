@@ -62,6 +62,10 @@ def log(url, name, status):
 def prepare_profile(profile):
     if (LOCAL_DATA / profile).exists():
         return
+    if sys.platform == "win32":
+        # Windows Chrome app-bound-encrypts cookies, so a copy can't carry logins: start empty, `jobsurfer login` fills it
+        (LOCAL_DATA / profile).mkdir(parents=True)
+        return
     src = CHROME_DIR / profile
     if not src.exists():
         raise SystemExit(f"No Chrome profile '{profile}' in {CHROME_DIR}")

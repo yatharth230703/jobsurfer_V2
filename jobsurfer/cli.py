@@ -25,12 +25,13 @@ BOTS = {
 }
 SITES = {"linkedin": "https://www.linkedin.com/feed/", "naukri": "https://www.naukri.com/mnjuser/homepage",
          "wellfound": "https://wellfound.com/jobs"}
+WIN = sys.platform == "win32"
 RUN = HOME / "run"
 LOGS = HOME / "logs"
 
 USAGE = f"""jobsurfer: job-search bots. Your files live in {HOME}
 
-  jobsurfer init                 one-time setup: copies your logged-in Chrome profile, asks for phone + Gemini key
+  jobsurfer init                 one-time setup: copies your logged-in Chrome profile, asks for phone + optional Gemini key
   jobsurfer <bot> [options]      start a bot in the background, e.g.  jobsurfer linkedin-apply --limit 10
   jobsurfer status               which bots are running, how the last runs ended
   jobsurfer logs <bot>           watch a bot's progress (Ctrl+C stops watching, not the bot)
@@ -46,6 +47,9 @@ def die(msg):
 
 
 def alive(pid):
+    if WIN:  # os.kill(pid, 0) would terminate the process on Windows
+        out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH"], capture_output=True, text=True).stdout
+        return str(pid) in out.split()
     try:
         os.kill(pid, 0)  # ponytail: a reused pid after a reboot reads as alive; `jobsurfer stop` clears it
         return True
@@ -70,7 +74,7 @@ def running_on(site):
 
 
 def last_line(log):
-    lines = [l for l in open(log, errors="replace").read().splitlines() if l.strip()] if os.path.exists(log) else []
+    lines = [l for l in open(log, encoding="utf-8", errors="replace").read().splitlines() if l.strip()] if os.path.exists(log) else []
     return lines[-1].strip() if lines else "(empty log)"
 
 
@@ -85,9 +89,12 @@ def start(bot, extra):
     LOGS.mkdir(parents=True, exist_ok=True)
     RUN.mkdir(parents=True, exist_ok=True)
     log = LOGS / f"{bot}-{time.strftime('%Y%m%d-%H%M%S')}.log"
-    # caffeinate keeps the Mac awake while the bot runs; own session so closing the terminal doesn't kill it
-    proc = subprocess.Popen(["caffeinate", "-i", sys.executable, "-u", "-m", module, *fixed, *extra],
-                            stdout=open(log, "w"), stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
+    cmd = [sys.executable, "-u", "-m", module, *fixed, *extra]
+    # keep the computer awake while the bot runs; detach so closing the terminal doesn't kill it
+    detach = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS} if WIN
+              else {"start_new_session": True})
+    proc = subprocess.Popen(cmd if WIN else ["caffeinate", "-i", *cmd], stdout=open(log, "w"), stderr=subprocess.STDOUT,
+                            stdin=subprocess.DEVNULL, env={**os.environ, "PYTHONUTF8": "1", "JOBSURFER_AWAKE": "1"}, **detach)
     (RUN / f"{bot}.json").write_text(json.dumps({"pid": proc.pid, "log": str(log), "started": time.strftime("%Y-%m-%d %H:%M")}))
     time.sleep(6)
     if proc.poll() is not None:
@@ -121,16 +128,24 @@ def stop(bot):
         if not i or not i["running"]:
             print(f"{b} isn't running.")
             continue
-        try:
-            os.killpg(i["pid"], signal.SIGTERM)  # the bot, its Playwright driver and caffeinate share one group
-        except ProcessLookupError:
-            pass
+        if WIN:  # /T takes the bot's Chrome and Playwright driver with it
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(i["pid"])], capture_output=True)
+        else:
+            try:
+                os.killpg(i["pid"], signal.SIGTERM)  # the bot, its Playwright driver and caffeinate share one group
+            except ProcessLookupError:
+                pass
         print(f"stopped {b}")
 
 
 def logs(bot):
     i = runs().get(bot) or die(f"{bot} has no runs yet.")
-    os.execvp("tail", ["tail", "-n", "40", "-f", i["log"]])
+    if not WIN:
+        os.execvp("tail", ["tail", "-n", "40", "-f", i["log"]])
+    try:
+        subprocess.run(["powershell", "-NoProfile", "-Command", f"Get-Content -Encoding UTF8 -Tail 40 -Wait -LiteralPath '{i['log']}'"])
+    except KeyboardInterrupt:
+        pass
 
 
 def set_env(key, value):
@@ -170,6 +185,9 @@ def init(argv):
     if busy := [b for b, i in runs().items() if i["running"]]:
         die(f"Stop the running bots first: jobsurfer stop all   (running: {', '.join(busy)})")
     HOME.mkdir(parents=True, exist_ok=True)
+    if WIN:
+        win_init()
+        return
     profile = pick_profile(args.profile)
     if subprocess.run(["pgrep", "-x", "Google Chrome"], capture_output=True).returncode == 0:
         input("Chrome is open. Quit it (Cmd+Q) so the copy gets every login, then press Enter...")
@@ -182,14 +200,28 @@ def init(argv):
         else:
             sr.prepare_profile(profile)
     set_env("CHROME_PROFILE", profile)
+    ask_keys()
+
+
+def win_init():
+    """Windows: logins can't be copied out of Chrome, so log in once per site in each bot's own browser."""
+    set_env("CHROME_PROFILE", "Default")
+    for site in SITES:
+        if input(f"\nLog in to {site} now? A Chrome window opens: log in, then close that window. [Y/n] ").strip().lower() != "n":
+            login(site)
+    ask_keys()
+
+
+def ask_keys():
     for key, ask in (("PHONE", "Phone number for application forms"),
-                     ("GEMINI_API_KEY", "Gemini API key (answers new form questions; get one free at aistudio.google.com)")):
+                     ("GEMINI_API_KEY", "Gemini API key (OPTIONAL: search and LinkedIn/Naukri apply work without it; needed only for\n"
+                                        "  wellfound and linkedin-posts. Free at aistudio.google.com. Add later by rerunning init)")):
         if not env(key) and (v := input(f"{ask}, or Enter to skip: ").strip()):
             set_env(key, v)
     missing = [r for r in ("resume.pdf", "resume_content.pdf") if not (HOME / r).exists()]
     if missing:
         print(f"\nPut your resumes in {HOME} named: {', '.join(missing)}  (resume_content.pdf is used for content/writing roles).")
-        subprocess.run(["open", str(HOME)])
+        os.startfile(HOME) if WIN else subprocess.run(["open", str(HOME)])
     print(f"\nSetup done. Start a bot with e.g.:  jobsurfer linkedin-search\n\n{USAGE}")
 
 
