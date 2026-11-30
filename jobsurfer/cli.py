@@ -240,7 +240,10 @@ def login(site):
         page.goto(SITES[site])
         print(f"Log in to {site} in the Chrome window, then close that window.")
         page.wait_for_event("close", timeout=0)
-        ctx.close()
+        try:
+            ctx.close()
+        except Exception:
+            pass  # Windows: closing the last window already shut the browser down
     print("Saved. Start the bot again.")
 
 
