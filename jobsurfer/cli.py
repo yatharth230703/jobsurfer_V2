@@ -8,19 +8,17 @@ import time
 
 from jobsurfer import HOME, env
 
-# command: (module, browser copy it drives, fixed args, where its results go, what it does)
+# command: (module, browser copy it drives, fixed args, what it does)
 BOTS = {
-    "linkedin-apply": ("jobsurfer.linkedin.apply_jobs", "linkedin", [], "linkedin/applied_jobs.xlsx",
-                       "Easy Apply to matching LinkedIn jobs"),
-    "linkedin-search": ("jobsurfer.linkedin.apply_jobs", "linkedin", ["--search-only", "--limit", "100"], "linkedin/found_jobs.csv",
-                        "search LinkedIn with your keywords and save matching jobs to a CSV (applies to nothing)"),
-    "naukri": ("jobsurfer.naukri.apply_jobs", "naukri", [], "naukri/applied_log.csv", "apply to matching Naukri jobs"),
-    "wellfound": ("jobsurfer.wellfound.apply_jobs", "wellfound", [], "wellfound/applied_log.csv", "apply to matching Wellfound jobs"),
-    "linkedin-connect": ("jobsurfer.linkedin.send_request", "linkedin", [], "linkedin/sent_log.csv",
+    "linkedin-apply": ("jobsurfer.linkedin.apply_jobs", "linkedin", [], "Easy Apply to matching LinkedIn jobs"),
+    "linkedin-search": ("jobsurfer.linkedin.apply_jobs", "linkedin", ["--search-only", "--limit", "100"],
+                        "search LinkedIn with your keywords and save matching jobs (applies to nothing)"),
+    "naukri": ("jobsurfer.naukri.apply_jobs", "naukri", [], "apply to matching Naukri jobs (India only)"),
+    "wellfound": ("jobsurfer.wellfound.apply_jobs", "wellfound", [], "apply to matching Wellfound jobs"),
+    "linkedin-connect": ("jobsurfer.linkedin.send_request", "linkedin", [],
                          "send connection requests to the people in profile_data/*.csv"),
-    "linkedin-posts": ("jobsurfer.linkedin.find_posts", "linkedin", [], "linkedin/posts.xlsx",
-                       'find LinkedIn posts for a goal: --prompt "Zomato referral"'),
-    "linkedin-hiring-posts": ("jobsurfer.linkedin.find_hiring_posts", "linkedin", [], "linkedin/hiring_posts.xlsx",
+    "linkedin-posts": ("jobsurfer.linkedin.find_posts", "linkedin", [], 'find LinkedIn posts for a goal: --prompt "Zomato referral"'),
+    "linkedin-hiring-posts": ("jobsurfer.linkedin.find_hiring_posts", "linkedin", [],
                               "find posts from people hiring for your kind of roles"),
 }
 SITES = {"linkedin": "https://www.linkedin.com/feed/", "naukri": "https://www.naukri.com/mnjuser/homepage",
@@ -31,7 +29,10 @@ LOGS = HOME / "logs"
 
 USAGE = f"""jobsurfer: job-search bots. Your files live in {HOME}
 
-  jobsurfer init                 one-time setup: copies your logged-in Chrome profile, asks for phone + optional Gemini key
+  jobsurfer init                 one-time setup: copies your logged-in Chrome profile, asks for phone + Gemini key,
+                                 then builds your job-search profile
+  jobsurfer profile              rebuild your job-search profile (keywords, filters, form answers) from your resume
+  jobsurfer dashboard            open the dashboard: answer questions, see posts, applications and jobs to apply to by hand
   jobsurfer <bot> [options]      start a bot in the background, e.g.  jobsurfer linkedin-apply --limit 10
   jobsurfer status               which bots are running, how the last runs ended
   jobsurfer logs <bot>           watch a bot's progress (Ctrl+C stops watching, not the bot)
@@ -39,7 +40,7 @@ USAGE = f"""jobsurfer: job-search bots. Your files live in {HOME}
   jobsurfer login <site>         log in again if a bot says you're logged out (linkedin, naukri, wellfound)
 
 Bots (add --dry-run to try one without submitting anything, --help for its options):
-""" + "\n".join(f"  {name:22} {b[4]}" for name, b in BOTS.items())
+""" + "\n".join(f"  {name:22} {b[3]}" for name, b in BOTS.items())
 
 
 def die(msg):
@@ -79,7 +80,7 @@ def last_line(log):
 
 
 def start(bot, extra):
-    module, site, fixed, result, _ = BOTS[bot]
+    module, site, fixed, _ = BOTS[bot]
     if not env("CHROME_PROFILE"):
         die("Run `jobsurfer init` first.")
     if busy := running_on(site):
@@ -101,7 +102,7 @@ def start(bot, extra):
         die(f"{bot} stopped right away:\n  {last_line(log)}\nFull log: {log}")
     print(f"{bot} is running in the background. A Chrome window will open: leave it open, you can keep using your Mac.\n"
           f"  watch progress:  jobsurfer logs {bot}\n"
-          f"  results:         {HOME / result}\n"
+          f"  results:         jobsurfer dashboard\n"
           f"  stop it:         jobsurfer stop {bot}")
 
 
@@ -214,14 +215,13 @@ def win_init():
 
 def ask_keys():
     for key, ask in (("PHONE", "Phone number for application forms"),
-                     ("GEMINI_API_KEY", "Gemini API key (OPTIONAL: search and LinkedIn/Naukri apply work without it; needed only for\n"
-                                        "  wellfound and linkedin-posts. Free at aistudio.google.com. Add later by rerunning init)")):
+                     ("GEMINI_API_KEY", "Gemini API key (free at aistudio.google.com). Builds your search keywords and answers\n"
+                                        "  form questions. Your resume and answers are sent to Google")):
         if not env(key) and (v := input(f"{ask}, or Enter to skip: ").strip()):
             set_env(key, v)
-    missing = [r for r in ("resume.pdf", "resume_content.pdf") if not (HOME / r).exists()]
-    if missing:
-        print(f"\nPut your resumes in {HOME} named: {', '.join(missing)}  (resume_content.pdf is used for content/writing roles).")
-        os.startfile(HOME) if WIN else subprocess.run(["open", str(HOME)])
+    from jobsurfer import intake
+    print("\nNow your job-search profile. LinkedIn's saved resumes must use the same file names as the PDFs you put here.")
+    intake.run()
     print(f"\nSetup done. Start a bot with e.g.:  jobsurfer linkedin-search\n\n{USAGE}")
 
 
@@ -254,6 +254,12 @@ def main():
         init(rest)
     elif cmd in BOTS:
         start(cmd, rest)
+    elif cmd == "profile":
+        from jobsurfer import intake
+        intake.run()
+    elif cmd == "dashboard":
+        from jobsurfer import dashboard
+        dashboard.serve()
     elif cmd == "status":
         status()
     elif cmd == "stop" and (arg in BOTS or arg == "all"):

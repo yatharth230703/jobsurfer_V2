@@ -31,3 +31,9 @@ debug/
 run/
 build/
 *.egg-info/
+
+# jobsurfer database and profiles (personal data)
+*.db
+*.db-wal
+*.db-shm
+*.json

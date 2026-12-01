@@ -2,36 +2,34 @@
 
     .venv/bin/python find_posts.py --prompt "hackathons in Delhi" --searches 15
     .venv/bin/python find_posts.py --prompt "hackathons in Delhi" --within month --searches 5 --dry-run
-    .venv/bin/python find_posts.py --prompt "hackathons in Delhi" --refilter   # judge rows a failed Gemini call left blank
+    .venv/bin/python find_posts.py --prompt "hackathons in Delhi" --refilter   # judge posts a failed Gemini call left blank
     .venv/bin/python find_posts.py --selftest
 
 1. First run of a prompt: Gemini writes ~30 queries in broad/medium/narrow tiers, all with the prompt's heavy words
    -> prompts/<slug>/keywords.csv (edit it freely;
-   --regen asks Gemini again). Queries searched longest ago go first (prompts/<slug>/searches.csv).
+   --regen asks Gemini again). Queries searched longest ago go first.
 2. Each search: the browser loop from find_hiring_posts.py collects the result cards.
 3. Gemini judges that search's new cards against the prompt while they're still on screen, so only relevant
-   posts get their link copied (3 clicks each). Rejected posts stay in the sheet, marked "no", for auditing.
-Output: posts.xlsx, one sheet per prompt, with an Excel filter on every column (filter AI verdict = yes).
+   posts get their link copied (3 clicks each). Rejected posts are kept too, marked "no", for auditing.
+Output: the posts table, one topic per prompt (dashboard -> Posts).
 """
 import argparse
 import csv
 import json
 import random
 import re
-import time
 import urllib.parse as up
 from datetime import datetime, timedelta
 
 from playwright.sync_api import TimeoutError as PWTimeout, sync_playwright
 
-from . import apply_jobs as li  # gemini_json
 from . import find_hiring_posts as fhp  # CARDS_JS, skim_results, copy_link, age_minutes, post_id, EMAILS
 from . import send_request as sr
 
-from jobsurfer import HOME, PROFILE
+from jobsurfer import HOME, PROFILE, db
+from jobsurfer.answers import gemini_json
 
 HERE = HOME / "linkedin"
-POSTS_XLSX = HERE / "posts.xlsx"
 PROMPTS_DIR = HERE / "prompts"
 WITHIN = {"day": ('"past-24h"', 1440), "week": ('"past-week"', 10080), "month": ('"past-month"', 43200)}
 JUDGE_BATCH = 25  # posts per Gemini filter call
@@ -78,7 +76,7 @@ def items(reply, key):
 
 # ---------------- keywords ----------------
 def slug(goal):
-    return re.sub(r"[^a-z0-9]+", "-", goal.lower()).strip("-")[:31] or "prompt"  # 31 = Excel sheet-name limit
+    return re.sub(r"[^a-z0-9]+", "-", goal.lower()).strip("-")[:31] or "prompt"  # 31: matches folders made by older versions
 
 
 def valid_query(q):
@@ -118,7 +116,7 @@ def load_keywords(goal, regen):
     f = d / "keywords.csv"
     if f.exists() and not regen:
         return [r["query"] for r in csv.DictReader(open(f)) if r["query"].strip()]
-    reply = li.gemini_json(KEYWORDS_PROMPT.format(goal=goal))
+    reply = gemini_json(KEYWORDS_PROMPT.format(goal=goal))
     pairs = tiered_queries(reply)
     if not pairs:
         raise SystemExit("Gemini returned no usable queries (check GEMINI_API_KEY in .env)")
@@ -135,29 +133,16 @@ def load_keywords(goal, regen):
 
 
 def by_staleness(goal, queries):
-    log, last = PROMPTS_DIR / slug(goal) / "searches.csv", {}
-    if log.exists():
-        for r in csv.DictReader(open(log)):
-            last[r["query"]] = r["time"]
+    last = db.searched_at(slug(goal))
     queries = queries[:]
     random.shuffle(queries)
     return sorted(queries, key=lambda q: last.get(q, ""))  # never-searched first, then oldest
 
 
-def log_search(goal, query, cards, kept):
-    log = PROMPTS_DIR / slug(goal) / "searches.csv"
-    new = not log.exists()
-    with open(log, "a", newline="") as f:
-        w = csv.writer(f)
-        if new:
-            w.writerow(["query", "time", "cards", "kept"])
-        w.writerow([query, time.strftime("%Y-%m-%d %H:%M:%S"), cards, kept])
-
-
 # ---------------- AI filter ----------------
 def judge(goal, posts, ask=None):
     """posts: [{id, headline, age, text}] -> {id: ("yes"/"no", reason)}; ids Gemini didn't answer are left out."""
-    ask = ask or li.gemini_json
+    ask = ask or gemini_json
     out = {}
     for i in range(0, len(posts), JUDGE_BATCH):
         chunk = [{"id": p["id"], "author_headline": p["headline"], "age": p["age"], "text": p["text"][:1500]}
@@ -171,48 +156,13 @@ def judge(goal, posts, ask=None):
 
 
 # ---------------- storage ----------------
-XLSX_COLS = [("Post ID", 18), ("Found on", 17), ("Posted (approx)", 17), ("Age", 8), ("Author", 24), ("Author headline", 40),
-             ("Author URL", 36), ("Post link", 30), ("Post text", 110), ("Emails", 28), ("Search query", 30),
-             ("AI verdict", 11), ("AI reason", 40)]
-VERDICT_COL = 12  # 1-based "AI verdict"
-
-
-def open_sheet(goal):
-    from openpyxl import Workbook, load_workbook
-    from openpyxl.styles import Font
-    wb = load_workbook(POSTS_XLSX) if POSTS_XLSX.exists() else Workbook()
-    if not POSTS_XLSX.exists():
-        wb.remove(wb.active)
-    name = slug(goal)
-    if name in wb.sheetnames:
-        return wb, wb[name]
-    ws = wb.create_sheet(name)
-    ws.append([c for c, _ in XLSX_COLS])
-    for i, (_, w) in enumerate(XLSX_COLS, 1):
-        ws.cell(1, i).font = Font(bold=True)
-        ws.column_dimensions[ws.cell(1, i).column_letter].width = w
-    ws.freeze_panes = "A2"
-    return wb, ws
-
-
-def save_sheet(wb, ws):
-    ws.auto_filter.ref = ws.dimensions
-    try:
-        wb.save(POSTS_XLSX)
-    except Exception as e:  # file open in Excel -> keep going, rows are saved on the next try
-        print(f"   (couldn't save {POSTS_XLSX.name}: {e})")
-
-
 def refilter(goal):
-    wb, ws = open_sheet(goal)
-    rows = [r for r in ws.iter_rows(min_row=2) if r[0].value and not r[VERDICT_COL - 1].value]
-    print(f"{len(rows)} unjudged rows")
-    verdicts = judge(goal, [{"id": r[0].value, "headline": r[5].value or "", "age": r[3].value or "",
-                             "text": r[8].value or ""} for r in rows])
-    for r in rows:
-        if r[0].value in verdicts:
-            r[VERDICT_COL - 1].value, r[VERDICT_COL].value = verdicts[r[0].value]
-    save_sheet(wb, ws)
+    todo = db.rows("SELECT id, headline, age, text FROM posts WHERE goal = ? AND COALESCE(verdict, '') = ''", slug(goal))
+    print(f"{len(todo)} unjudged posts")
+    verdicts = judge(goal, [{"id": r["id"], "headline": r["headline"] or "", "age": r["age"] or "", "text": r["text"] or ""}
+                            for r in todo])
+    for pid, (verdict, reason) in verdicts.items():
+        db.run("UPDATE posts SET verdict = ?, reason = ? WHERE goal = ? AND id = ?", verdict, reason, slug(goal), pid)
     print(f"judged {len(verdicts)}, {sum(v == 'yes' for v, _ in verdicts.values())} relevant")
 
 
@@ -241,9 +191,8 @@ def main():
 
     queries = load_keywords(goal, args.regen)
     date_param, max_age = WITHIN[args.within]
-    wb, ws = open_sheet(goal)
-    known = {r[0] for r in ws.iter_rows(min_row=2, max_col=1, values_only=True) if r[0]}
-    print(f"{len(queries)} queries, {len(known)} posts already in sheet '{ws.title}'")
+    known = {r["id"] for r in db.rows("SELECT id FROM posts WHERE goal = ?", slug(goal))}
+    print(f"{len(queries)} queries, {len(known)} posts already saved for this prompt")
     sr.prepare_profile(args.profile)
     added = relevant = 0
     next_break = random.randint(4, 7)
@@ -270,7 +219,7 @@ def main():
                 except PWTimeout:
                     print(f"[{n}] {query}: no results")
                     if not args.dry_run:
-                        log_search(goal, query, 0, 0)
+                        db.log_search(slug(goal), query, 0, 0)
                     continue
                 sr.pause(2, 4)
                 fhp.skim_results(page, args.scrolls)
@@ -296,15 +245,17 @@ def main():
                         continue
                     link = fhp.copy_link(page, c["key"]) if verdict != "no" else ""  # unjudged: may be relevant, keep its link
                     posted = (datetime.now() - timedelta(minutes=c["age_min"])).strftime("%Y-%m-%d %H:%M")
-                    ws.append([c["id"], time.strftime("%Y-%m-%d %H:%M"), posted, c["age"], c["author"], c["headline"],
-                               c["author_url"], link, c["text"][:32000], ", ".join(sorted(set(fhp.EMAILS.findall(c["text"])))),
-                               query, verdict, reason if verdict else ""])
+                    db.insert("posts", {"goal": slug(goal), "id": c["id"], "found_on": db.now(), "posted": posted,
+                                        "age": c["age"], "author": c["author"], "headline": c["headline"],
+                                        "author_url": c["author_url"], "link": link, "text": c["text"],
+                                        "emails": ", ".join(sorted(set(fhp.EMAILS.findall(c["text"])))), "query": query,
+                                        "cluster": goal, "verdict": verdict, "reason": reason if verdict else ""},
+                              "ON CONFLICT DO NOTHING")
                     added += 1
                     relevant += verdict == "yes"
                 print(f"[{n}] {query}: {len(cards)} cards, {len(fresh)} new, {kept} kept (total relevant {relevant})")
                 if not args.dry_run:
-                    save_sheet(wb, ws)
-                    log_search(goal, query, len(cards), kept)
+                    db.log_search(slug(goal), query, len(cards), kept)
                 if n == next_break:
                     secs = random.uniform(180, 420)
                     print(f"   taking a {secs / 60:.1f} min break")
@@ -319,9 +270,7 @@ def main():
                 raise
             print(f"Network/session error, stopping: {str(e)[:120]}")
         finally:
-            if not args.dry_run:
-                save_sheet(wb, ws)
-            print(f"\nDone: {added} posts added ({relevant} relevant); sheet '{ws.title}' now has {ws.max_row - 1} rows.")
+            print(f"\nDone: {added} posts added ({relevant} relevant); see `jobsurfer dashboard`.")
             ctx.close()
 
 

@@ -15,11 +15,10 @@ from pathlib import Path
 
 from playwright.sync_api import TimeoutError as PWTimeout, sync_playwright
 
-from jobsurfer import HOME, PROFILE
+from jobsurfer import HOME, PROFILE, db
 
 HERE = HOME / "linkedin"
 DATA_DIR = HOME / "profile_data"
-SENT_LOG = HERE / "sent_log.csv"
 LOCAL_DATA = HERE / "chrome_data"
 CHROME_DIR = Path.home() / "Library/Application Support/Google/Chrome"
 INVITE = re.compile(r"^Invite .+ to connect$")
@@ -43,20 +42,13 @@ def load_urls():
 
 
 def load_done():
-    if not SENT_LOG.exists():
-        return set()
     # timeouts/errors/failed clicks are retried next run
-    return {r["url"] for r in csv.DictReader(open(SENT_LOG))
-            if not r["status"].startswith(RETRY_STATUSES)}
+    return {r["url"] for r in db.rows("SELECT url, status FROM connections") if not r["status"].startswith(RETRY_STATUSES)}
 
 
 def log(url, name, status):
-    new = not SENT_LOG.exists()
-    with open(SENT_LOG, "a", newline="") as f:
-        w = csv.writer(f)
-        if new:
-            w.writerow(["url", "name", "status", "time"])
-        w.writerow([url, name, status, time.strftime("%Y-%m-%d %H:%M:%S")])
+    db.insert("connections", {"url": url, "name": name, "status": status, "time": db.now()},
+              "ON CONFLICT (url) DO UPDATE SET status = excluded.status, time = excluded.time")
 
 
 def prepare_profile(profile):

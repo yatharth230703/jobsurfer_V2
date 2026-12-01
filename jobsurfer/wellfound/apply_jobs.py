@@ -1,37 +1,29 @@
-"""Wellfound auto-apply bot for Soumya.
+"""Wellfound auto-apply bot.
 
-    ../linkedin/.venv/bin/python apply_jobs.py --limit 15             # real applications
-    ../linkedin/.venv/bin/python apply_jobs.py --limit 3 --dry-run    # fills the form, never sends
-    ../linkedin/.venv/bin/python apply_jobs.py --selftest
+    jobsurfer wellfound --limit 15             # real applications
+    jobsurfer wellfound --limit 3 --dry-run    # fills the form, never sends
+    jobsurfer wellfound --selftest
 
-Reuses the LinkedIn bot's Chrome profile copy (linkedin/chrome_data, Profile 26), human mouse helpers (sr),
-keyword bank, title filter and rule-based answers. Only free-text questions the rules can't answer
-("What interests you about working for this company?") go to Gemini, with the resume PDF and job description.
+Own Chrome profile copy (wellfound/chrome_data), human mouse helpers (sr), and profile.json's keywords, title filter
+and answers (answers.py: the user's answers, profile rules, then Gemini with the resume + profile).
 Search: each keyword is typed into Wellfound's role box as a free-text term; location/remote filters are whatever
-Soumya's saved Wellfound search already has. Off-platform jobs are hidden via Wellfound's own checkbox.
+the user's saved Wellfound search already has. Off-platform jobs are hidden via Wellfound's own checkbox.
 """
 import argparse
-import base64
-import csv
-import json
 import random
 import re
 import time
-import urllib.request
 
 from playwright.sync_api import TimeoutError as PWTimeout, sync_playwright
 
-from jobsurfer import HOME, PROFILE
+from jobsurfer import HOME, PROFILE, db, env, profile
+from jobsurfer.answers import bank_unknown, smart_answer
 
 HERE = HOME / "wellfound"
 from jobsurfer.linkedin import send_request as sr  # noqa: E402  human mouse/scroll helpers, profile copy
-from jobsurfer.linkedin import apply_jobs as li  # noqa: E402  env(), SEARCH_QUERIES, title_matches, answer(), resume_for
 
-APPLIED_LOG = HERE / "applied_log.csv"
 sr.LOCAL_DATA = HERE / "chrome_data"  # own profile copy, so it can run beside the LinkedIn bots
-ANSWERS_LOG = HERE / "answers_log.csv"  # every question + the answer sent, so the AI notes can be reviewed
 RETRY_STATUSES = ("error", "timeout", "unknown_question", "form_error", "no_button", "ai_error")
-GEMINI_MODELS = ("gemini-2.5-flash", "gemini-flash-latest", "gemini-flash-lite-latest")
 MODAL = '[data-test="JobApplication-Modal"]'
 SUBMIT = '[data-test="JobApplicationModal--SubmitButton"]'
 
@@ -55,56 +47,8 @@ FIELDS_JS = r"""() => {
 }"""
 
 
-def gemini(question, job, desc):
-    """One short, honest first-person answer written from the resume + job description."""
-    pdf = HERE.parent / li.resume_for(job["title"])
-    prompt = (f"You are filling a job application on Wellfound for the candidate whose resume is attached.\n"
-              f"Role: {job['title']} at {job['company']}\nJob description:\n{desc[:6000]}\n\n"
-              f"Application question: {question}\n\n"
-              "Write the candidate's answer: first person, 70-130 words, plain text, no greeting or sign-off, "
-              "no placeholders or brackets. Be specific to this company and role, link 1-2 concrete things from the "
-              "resume to what they need. Never invent experience, numbers or skills not in the resume; if the "
-              "candidate lacks something, show eagerness to learn instead. Output only the answer.")
-    body = {"contents": [{"parts": [{"inline_data": {"mime_type": "application/pdf",
-                                                     "data": base64.b64encode(pdf.read_bytes()).decode()}},
-                                    {"text": prompt}]}]}
-    for attempt in range(2):
-        for model in GEMINI_MODELS:  # 503 "high demand" is common; fall through to the next model
-            req = urllib.request.Request(
-                f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
-                data=json.dumps(body).encode(), headers={"Content-Type": "application/json",
-                                                         "x-goog-api-key": li.env("GEMINI_API_KEY")})
-            try:
-                with urllib.request.urlopen(req, timeout=60) as r:
-                    parts = json.load(r)["candidates"][0]["content"]["parts"]
-                text = "".join(p.get("text", "") for p in parts if not p.get("thought")).strip()
-                if text:
-                    return text
-            except Exception as e:
-                print(f"     gemini {model} failed: {e}")
-        time.sleep(20)
-    return None
-
-
-# ---------------- logs ----------------
-def _append(path, header, row):
-    new = not path.exists()
-    with open(path, "a", newline="") as f:
-        w = csv.writer(f)
-        if new:
-            w.writerow(header)
-        w.writerow(row)
-
-
-def load_done():
-    if not APPLIED_LOG.exists():
-        return set()
-    return {r["job_id"] for r in csv.DictReader(open(APPLIED_LOG)) if not r["status"].startswith(RETRY_STATUSES)}
-
-
 def log_job(job, status, query):
-    _append(APPLIED_LOG, ["job_id", "title", "company", "url", "status", "query", "time"],
-            [job["id"], job["title"], job["company"], job["url"], status, query, time.strftime("%Y-%m-%d %H:%M:%S")])
+    db.log_job("Wellfound", job["id"], status, query, title=job["title"], company=job["company"], url=job["url"])
 
 
 # ---------------- page actions ----------------
@@ -148,27 +92,22 @@ def job_description(page):
     return body.split("Similar jobs to")[0][-8000:]
 
 
-def fill_form(page, job, desc, dry_run):
+def fill_form(page, job):
     """Answer every visible field. Returns None if all filled, else a status."""
-    answers = []
     for f in page.evaluate(FIELDS_JS):
         if f["value"].strip() and f["kind"] != "select":
             continue  # prefilled by Wellfound
         sel = f'{MODAL} [name="{f["name"]}"]' if f["name"] else f'{MODAL} [id="{f["id"]}"]'
         loc = page.locator(sel).first
         kind = {"textarea": "text", "number": "text", "email": "text", "tel": "text", "url": "text"}.get(f["kind"], f["kind"])
-        ans, src = li.answer(f["q"], kind, f["opts"]), "rule"
-        if ans is None and f["kind"] in ("textarea", "text"):
-            ans, src = gemini(f["q"], job, desc), "gemini"
-            if ans is None:
-                return "ai_error"
+        ans = smart_answer(f["q"], kind, f["opts"], job)
         if ans is None:
             if not f["required"] and f["kind"] in ("checkbox", "radio"):
                 continue
-            li.bank_record(f["q"], f["kind"], f["opts"], "Wellfound", job["url"])
+            bank_unknown(f["q"], f["kind"], f["opts"], job)
             print(f"     can't answer: {f['q'][:80]!r} ({f['kind']})")
             return "unknown_question"
-        print(f"     [{src}] {f['q'][:60]!r} -> {ans[:70]!r}{'...' if len(ans) > 70 else ''}")
+        print(f"     {f['q'][:60]!r} -> {ans[:70]!r}{'...' if len(ans) > 70 else ''}")
         if f["kind"] == "select":
             loc.select_option(label=ans)
         else:
@@ -176,10 +115,6 @@ def fill_form(page, job, desc, dry_run):
             sr.pause(0.5, 1.5)
             page.keyboard.type(ans, delay=random.randint(15, 40))
         sr.pause(1, 3)
-        answers.append((f["q"], ans, src))
-    for q, a, src in answers:
-        _append(ANSWERS_LOG, ["job_url", "title", "company", "question", "answer", "source", "dry_run", "time"],
-                [job["url"], job["title"], job["company"], q, a, src, dry_run, time.strftime("%Y-%m-%d %H:%M:%S")])
     return None
 
 
@@ -199,7 +134,7 @@ def apply_job(page, job, dry_run):
     sr.pause(3, 6)
     body = page.evaluate("document.body.innerText")
     job["company"] = (re.search(r"^(.+?) at (.+)$", next((l for l in body.splitlines() if l.startswith(job["title"] + " at ")), "")) or [None, "", ""])[2]
-    desc = job_description(page)
+    job.update(site="Wellfound", desc=job_description(page))
     sr.read_profile(page)  # skim the description
     btn = sr.first_visible(page, ':is(button, a):text-is("Apply")') or sr.first_visible(page, ':is(button, a):text-is("Apply now")')
     if not btn:
@@ -210,7 +145,7 @@ def apply_job(page, job, dry_run):
     except PWTimeout:
         return "external" if len(page.context.pages) > 1 else "no_modal"
     sr.pause(2, 4)
-    status = fill_form(page, job, desc, dry_run)
+    status = fill_form(page, job)
     if status:
         close_modal(page)
         return status
@@ -252,11 +187,11 @@ def main():
     args = ap.parse_args()
     if args.selftest:
         return selftest()
-    if not li.env("GEMINI_API_KEY"):
-        raise SystemExit("set GEMINI_API_KEY in the project-root .env")
+    if not env("GEMINI_API_KEY"):
+        raise SystemExit("Wellfound's open questions need a Gemini key: rerun `jobsurfer init` to add one.")
 
-    done, seen = load_done(), set()
-    queries = li.SEARCH_QUERIES[:]
+    done, seen = db.done_ids("Wellfound", RETRY_STATUSES), set()
+    queries = profile.search_queries()
     random.shuffle(queries)
     sr.prepare_profile(args.profile)
     applied, next_break = 0, random.randint(4, 7)
@@ -276,7 +211,7 @@ def main():
                     break
                 search(page, query)
                 jobs = collect_jobs(page, args.scrolls)
-                picks = [(u, t) for u, t in jobs.items() if u not in seen and li.title_matches(t)
+                picks = [(u, t) for u, t in jobs.items() if u not in seen and profile.title_matches(t)
                          and re.search(r"/jobs/(\d+)", u).group(1) not in done]
                 seen.update(jobs)
                 print(f"[{query}] {len(jobs)} jobs, {len(picks)} to try")
@@ -323,14 +258,7 @@ def main():
 
 
 def selftest():
-    assert li.title_matches("Content Writer") and not li.title_matches("Senior Software Engineer")
-    assert li.answer("What interests you about working for this company?", "text") is None  # -> goes to Gemini
-    assert li.answer("How many years of experience do you have?", "text") == "1"  # -> rule, no AI
-    job = {"title": "Content Writer", "company": "Acme Health", "url": ""}
-    a = gemini("What interests you about working for this company?", job,
-               "Acme Health builds patient-education content for hospitals in India. You will write blogs and social posts.")
-    assert a and 30 < len(a.split()) < 200 and "[" not in a, a
-    print(a)
+    assert re.search(r"/jobs/(\d+)", "https://wellfound.com/jobs/123-content-writer").group(1) == "123"
     print("selftest ok")
 
 
