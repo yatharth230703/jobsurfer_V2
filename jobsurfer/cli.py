@@ -100,7 +100,7 @@ def start(bot, extra):
     time.sleep(6)
     if proc.poll() is not None:
         die(f"{bot} stopped right away:\n  {last_line(log)}\nFull log: {log}")
-    print(f"{bot} is running in the background. A Chrome window will open: leave it open, you can keep using your Mac.\n"
+    print(f"{bot} is running in the background. A Chrome window will open: leave it open, you can keep using your computer.\n"
           f"  watch progress:  jobsurfer logs {bot}\n"
           f"  results:         jobsurfer dashboard\n"
           f"  stop it:         jobsurfer stop {bot}")

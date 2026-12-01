@@ -53,7 +53,7 @@ def log_job(job, status, query):
 
 # ---------------- page actions ----------------
 def search(page, keyword):
-    """Replace the free-text role terms with `keyword`; keeps Soumya's saved location/remote filters."""
+    """Replace the free-text role terms with `keyword`; keeps the saved search's location/remote filters."""
     page.goto("https://wellfound.com/jobs", wait_until="domcontentloaded")
     sr.check_session(page)
     page.locator('[data-test="SearchBar"]').wait_for(timeout=20000)
