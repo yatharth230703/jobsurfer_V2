@@ -37,6 +37,8 @@ USAGE = f"""jobsurfer: job-search bots. Your files live in {HOME}
   jobsurfer status               which bots are running, how the last runs ended
   jobsurfer logs <bot>           watch a bot's progress (Ctrl+C stops watching, not the bot)
   jobsurfer stop <bot|all>       stop a bot
+  jobsurfer wait [bot]           wait until that bot (or every bot) has finished, to run bots one after another:
+                                 jobsurfer linkedin-apply; jobsurfer wait; jobsurfer linkedin-hiring-posts
   jobsurfer login <site>         log in again if a bot says you're logged out (linkedin, naukri, wellfound)
 
 Bots (add --dry-run to try one without submitting anything, --help for its options):
@@ -137,6 +139,13 @@ def stop(bot):
             except ProcessLookupError:
                 pass
         print(f"stopped {b}")
+
+
+def wait(bot=None):
+    while busy := [b for b, i in runs().items() if i["running"] and bot in (None, b)]:
+        print(f"waiting for {', '.join(busy)}...", end="\r", flush=True)
+        time.sleep(30)
+    print()
 
 
 def logs(bot):
@@ -264,6 +273,8 @@ def main():
         status()
     elif cmd == "stop" and (arg in BOTS or arg == "all"):
         stop(arg)
+    elif cmd == "wait" and (arg is None or arg in BOTS):
+        wait(arg)
     elif cmd == "logs" and arg in BOTS:
         logs(arg)
     elif cmd == "login" and arg:
