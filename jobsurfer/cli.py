@@ -16,10 +16,20 @@ BOTS = {
     "naukri": ("jobsurfer.naukri.apply_jobs", "naukri", [], "apply to matching Naukri jobs (India only)"),
     "wellfound": ("jobsurfer.wellfound.apply_jobs", "wellfound", [], "apply to matching Wellfound jobs"),
     "linkedin-connect": ("jobsurfer.linkedin.send_request", "linkedin", [],
-                         "send connection requests to the people in profile_data/*.csv"),
+                         "send connection requests to the people in a CSV/JSON of profile URLs (default profile_data/*.csv)"),
+    "linkedin-company-people": ("jobsurfer.linkedin.company_people", "linkedin", [],
+                                "connect with the right people (e.g. CTO, recruiter) at each company in a CSV/JSON"),
     "linkedin-posts": ("jobsurfer.linkedin.find_posts", "linkedin", [], 'find LinkedIn posts for a goal: --prompt "Zomato referral"'),
     "linkedin-hiring-posts": ("jobsurfer.linkedin.find_hiring_posts", "linkedin", [],
                               "find posts from people hiring for your kind of roles"),
+}
+# asked in the terminal before a bot goes to the background (it has no terminal there): flag, question, required
+ASK = {
+    "linkedin-connect": [("--file", "CSV or JSON of LinkedIn profile URLs (Enter = every CSV in profile_data/)", False)],
+    "linkedin-company-people": [
+        ("--file", "Path to the CSV or JSON of LinkedIn company URLs", True),
+        ("--who", "What kind of employees do you want to connect with? (e.g. CTO / CEO / founder, or recruiter / HR)", True),
+        ("--per-company", "How many people per company, 1-10", True)],
 }
 SITES = {"linkedin": "https://www.linkedin.com/feed/", "naukri": "https://www.naukri.com/mnjuser/homepage",
          "wellfound": "https://wellfound.com/jobs"}
@@ -89,6 +99,7 @@ def start(bot, extra):
         die(f"{busy[0]} is already using the {site} browser. Wait for it, or `jobsurfer stop {busy[0]}`.")
     if "--help" in extra or "-h" in extra:
         os.execv(sys.executable, [sys.executable, "-m", module, *extra])
+    extra = ask_args(bot, extra)
     LOGS.mkdir(parents=True, exist_ok=True)
     RUN.mkdir(parents=True, exist_ok=True)
     log = LOGS / f"{bot}-{time.strftime('%Y%m%d-%H%M%S')}.log"
@@ -106,6 +117,29 @@ def start(bot, extra):
           f"  watch progress:  jobsurfer logs {bot}\n"
           f"  results:         jobsurfer dashboard\n"
           f"  stop it:         jobsurfer stop {bot}")
+
+
+def ask_args(bot, extra):
+    if "--selftest" in extra:
+        return extra
+    for flag, question, required in ASK.get(bot, []):
+        if flag in extra or not sys.stdin.isatty():
+            continue  # given on the command line, or no one to ask: the bot itself says what's missing
+        while True:
+            v = input(f"{question}: ").strip().strip("'\"")
+            if flag == "--file" and v:
+                v = os.path.abspath(os.path.expanduser(v))  # the bot may run from another folder
+                if not os.path.isfile(v):
+                    print(f"  no file at {v}")
+                    continue
+            if flag == "--per-company" and not (v.isdigit() and 1 <= int(v) <= 10):
+                print("  a number from 1 to 10")
+                continue
+            if v or not required:
+                break
+        if v:
+            extra = [*extra, flag, v]
+    return extra
 
 
 def status():

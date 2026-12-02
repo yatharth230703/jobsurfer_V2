@@ -19,6 +19,8 @@ def data():
                         "ORDER BY time DESC"),
         "external": db.rows("SELECT * FROM external_jobs ORDER BY found_on DESC"),
         "posts": db.rows("SELECT * FROM posts ORDER BY COALESCE(posted, found_on) DESC"),
+        "connections": db.rows("SELECT * FROM connections ORDER BY time DESC"),
+        "company_people": db.rows("SELECT company, who, url, card, rank FROM company_people"),
     }
 
 

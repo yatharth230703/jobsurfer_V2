@@ -31,7 +31,20 @@ class SessionLost(Exception):
     pass
 
 
-def load_urls():
+def urls_in(text, kind="in"):
+    """Every linkedin.com/<kind>/<slug> in text, in order, normalised and deduplicated."""
+    slugs = re.findall(rf"linkedin\.com/{kind}/([^/?#\s\"',;<>\\]+)", text.replace("\\/", "/"))  # JSON may escape slashes
+    return list(dict.fromkeys(f"https://www.linkedin.com/{kind}/{s}/" for s in slugs))
+
+
+def read_urls(path, kind="in"):
+    """URLs from a CSV, JSON or plain list. Reads the raw text, so any column name or JSON shape works."""
+    return urls_in(Path(path).expanduser().read_text(encoding="utf-8-sig"), kind)
+
+
+def load_urls(file=None):
+    if file:  # names come from each profile's page title when it opens
+        return dict.fromkeys(read_urls(file), "")
     urls = {}
     for f in sorted(DATA_DIR.glob("*.csv")):
         for row in csv.DictReader(open(f, newline="", encoding="utf-8")):
@@ -382,6 +395,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--profile", default=PROFILE, help='Chrome profile folder, e.g. "Profile 26"')
     ap.add_argument("--limit", type=int, default=20, help="max requests this run (LinkedIn caps ~100/week)")
+    ap.add_argument("--file", help="CSV or JSON of profile URLs (default: every CSV in profile_data/)")
     ap.add_argument("--min-delay", type=float, default=20)
     ap.add_argument("--max-delay", type=float, default=120)
     ap.add_argument("--selftest", action="store_true")
@@ -391,7 +405,7 @@ def main():
         return selftest()
 
     done = load_done()
-    todo = [(u, n) for u, n in load_urls().items() if u not in done]
+    todo = [(u, n) for u, n in load_urls(args.file).items() if u not in done]
     random.shuffle(todo)  # don't walk the CSVs in order
     todo = todo[: args.limit]
     next_break = random.randint(4, 8)
@@ -416,6 +430,7 @@ def main():
                 check_session(page)
                 page.locator("main").first.wait_for(timeout=15000)
                 read_profile(page)
+                name = name or profile_name(page) or url
                 status = connect(page, args.dry_run)
             except SessionLost as e:
                 print(f"[{i}/{len(todo)}] {name} -> session lost ({e}); stopping, nothing logged for this lead")
@@ -456,6 +471,11 @@ def selftest():
         def title(self): return self.t
     assert profile_name(FakePage("(3) Kunal Banerjee | LinkedIn")) == "Kunal Banerjee"
     assert profile_name(FakePage("Page not found | LinkedIn")) == ""
+    d = Path(tempfile.mkdtemp())
+    (d / "a.csv").write_text("name,link\nA,https://www.linkedin.com/in/a-b?x=1\nB,linkedin.com/in/c/\nA2,https://www.linkedin.com/in/a-b/\n")
+    (d / "b.json").write_text('[{"u": "https:\\/\\/www.linkedin.com\\/company\\/helsing\\/people\\/"}, "https://linkedin.com/company/acme"]')
+    assert read_urls(d / "a.csv") == ["https://www.linkedin.com/in/a-b/", "https://www.linkedin.com/in/c/"]
+    assert read_urls(d / "b.json", "company") == ["https://www.linkedin.com/company/helsing/", "https://www.linkedin.com/company/acme/"]
     print("selftest ok")
 
 

@@ -68,11 +68,12 @@ details summary { cursor: pointer; color: var(--muted); margin: 18px 0 8px; }
 </div></header>
 <main id="main"><div class="empty">Loading…</div></main>
 <script>
-const TABS = [["questions", "Questions"], ["posts", "Posts"], ["applied", "Applied"], ["external", "Apply on company site"]];
+const TABS = [["questions", "Questions"], ["posts", "Posts"], ["applied", "Applied"], ["external", "Apply on company site"], ["people", "Connections"]];
+const REACHED = s => /^(sent|already_pending|followed|follow_unverified)/.test(s || "");
 const APPLIED = s => /^applied|^submitted_unverified|^sent_unverified/.test(s || "");
 let D = null, tab = "questions";
 const st = {qAll: false, qSearch: "", pGoal: "", pDays: "30", pVerdict: "relevant", pSearch: "", jSite: "", jStatus: "applied",
-            jDays: "all", jSearch: "", xShow: "todo", xSearch: ""};
+            jDays: "all", jSearch: "", xShow: "todo", xSearch: "", cWho: "", cShow: "reached", cSearch: ""};
 try { tab = localStorage.getItem("tab") || tab; } catch (e) {}
 
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
@@ -98,8 +99,8 @@ function render() {
     `<button class="${k === tab ? "on" : ""}" data-tab="${k}">${l}${k === "questions" && open ? `<span class="badge">${open}</span>` : ""}</button>`).join("");
   document.querySelectorAll("[data-tab]").forEach(b => b.onclick = () => { tab = b.dataset.tab; try { localStorage.setItem("tab", tab); } catch (e) {} render(); });
   const focus = document.activeElement && document.activeElement.id;
-  document.getElementById("main").innerHTML = ({questions, posts, applied, external})[tab]();
-  ({questions: bindQuestions, posts: bindPosts, applied: bindApplied, external: bindExternal})[tab]();
+  document.getElementById("main").innerHTML = ({questions, posts, applied, external, people})[tab]();
+  ({questions: bindQuestions, posts: bindPosts, applied: bindApplied, external: bindExternal, people: bindPeople})[tab]();
   if (focus && document.getElementById(focus)) { const el = document.getElementById(focus); el.focus(); if (el.setSelectionRange && el.type === "search") el.setSelectionRange(el.value.length, el.value.length); }
 }
 
@@ -219,6 +220,38 @@ function bindExternal() {
     }
   });
 }
+
+// ---------- connections (linkedin-connect + linkedin-company-people) ----------
+function headline(card) {  // card text: name, degree, "· 2nd", headline, mutuals, button
+  const ls = (card || "").split("\n").map(l => l.trim()).filter(Boolean);
+  const i = ls.findIndex(l => l.startsWith("·"));
+  return i >= 0 && ls[i + 1] ? ls[i + 1] : "";
+}
+function people() {
+  const via = {};
+  D.company_people.forEach(p => { via[p.url] = p; });
+  const rows = D.connections.map(c => ({...c, ...(via[c.url] || {}), company: via[c.url] ? via[c.url].company.split("/company/")[1].replace(/\/$/, "") : ""}));
+  const whos = [...new Set(D.company_people.map(p => p.who))].sort();
+  const cs = rows.filter(r => (!st.cWho || r.who === st.cWho) && (st.cShow === "all" || REACHED(r.status))
+    && hit(st.cSearch, r.name, r.company, headline(r.card)));
+  const done = rows.filter(r => REACHED(r.status));
+  const stat = (label, n) => `<div class="stat"><b>${n}</b><span class="muted small">${esc(label)}</span></div>`;
+  return `<div class="stats">${stat("requests sent / followed", done.length)}${stat("in the last 7 days", done.filter(r => ageDays(r.time) <= 7).length)}
+      ${stat("companies reached", new Set(done.filter(r => r.company).map(r => r.company)).size)}</div>
+    <div class="filters">
+      <select id="cw">${opt("", "Everyone", st.cWho)}${whos.map(w => opt(w, "Company bot: " + w, st.cWho)).join("")}</select>
+      <select id="cs">${opt("reached", "Sent / followed", st.cShow)}${opt("all", "Every attempt", st.cShow)}</select>
+      <input type="search" id="cq" placeholder="Search name, company, headline" value="${esc(st.cSearch)}">
+      <span class="muted">${cs.length} people</span>
+    </div>
+    ${cs.length ? `<div class="scroll"><table><tr><th>When</th><th>Name</th><th>Company</th><th class="hide-sm">Headline</th><th class="hide-sm">Looking for</th><th>Status</th></tr>
+      ${cs.slice(0, 1000).map(r => `<tr><td class="small">${esc(day(r.time))}</td><td>${link(r.url, r.name || r.url)}</td>
+        <td>${r.company ? link("https://www.linkedin.com/company/" + r.company + "/", r.company) : ""}</td>
+        <td class="hide-sm small">${esc(headline(r.card))}</td><td class="hide-sm small muted">${esc(r.who)}${r.rank ? ` (#${r.rank})` : ""}</td>
+        <td><span class="tag ${REACHED(r.status) ? "ok" : "no"}">${esc(r.status)}</span></td></tr>`).join("")}
+    </table></div>` : `<div class="empty">No one yet. Run jobsurfer linkedin-connect or linkedin-company-people.</div>`}`;
+}
+function bindPeople() { bind("cw", "cWho"); bind("cs", "cShow"); bind("cq", "cSearch", "input"); }
 
 load();
 </script>

@@ -31,6 +31,9 @@ CREATE TABLE IF NOT EXISTS posts (                -- goal = 'hiring' (linkedin-h
     verdict TEXT, reason TEXT, PRIMARY KEY (goal, id));
 CREATE TABLE IF NOT EXISTS searches (goal TEXT, term TEXT, time TEXT, cards INTEGER, kept INTEGER);
 CREATE TABLE IF NOT EXISTS connections (url TEXT PRIMARY KEY, name TEXT, status TEXT, time TEXT);
+CREATE TABLE IF NOT EXISTS company_people (       -- linkedin-company-people: who was picked at which company, and how it went
+    company TEXT, who TEXT, url TEXT, name TEXT, card TEXT, rank INTEGER, status TEXT, time TEXT,
+    PRIMARY KEY (company, who, url));
 """
 _conn = None
 
