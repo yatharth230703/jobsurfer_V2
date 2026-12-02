@@ -1,0 +1,369 @@
+# jobsurfer
+
+Job-search bots for **LinkedIn**, **Naukri** and **Wellfound**. They drive your own logged-in Google Chrome like a person would (curved mouse moves, uneven scrolling, random pauses), apply to jobs, find hiring posts and send connection requests. Results are shown on a local dashboard.
+
+> LinkedIn's User Agreement forbids automated activity. Keep volumes low (the defaults are deliberately small), and always try a bot with `--dry-run` first.
+
+---
+
+## Contents
+
+1. [Install](#1-install)
+2. [One-time setup](#2-one-time-setup)
+3. [How running a bot works](#3-how-running-a-bot-works)
+4. [The bots](#4-the-bots)
+5. [Running bots one after another](#5-running-bots-one-after-another)
+6. [The dashboard](#6-the-dashboard)
+7. [Your files](#7-your-files)
+8. [Troubleshooting](#8-troubleshooting)
+9. [Command cheat sheet](#9-command-cheat-sheet)
+
+---
+
+## 1. Install
+
+You need Google Chrome, logged in to the sites you want to use (LinkedIn, Naukri, Wellfound).
+
+**Mac** (paste into Terminal):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/yatharth230703/Job_surfer/main/install.sh | sh
+```
+
+**Windows** (paste into PowerShell):
+
+```powershell
+irm https://raw.githubusercontent.com/yatharth230703/Job_surfer/main/install.ps1 | iex
+```
+
+The installer brings its own Python (via `uv`), installs the `jobsurfer` command, then starts setup. Run the same line again later to **update** to the latest version.
+
+Working on the code itself? Reinstall from your checkout after every change, because `jobsurfer` runs an installed copy and not your folder:
+
+```bash
+uv tool install --force --reinstall .
+```
+
+---
+
+## 2. One-time setup
+
+```bash
+jobsurfer init
+```
+
+1. **Chrome profile.** Pick the Chrome profile that's logged in to your job sites. On a Mac, jobsurfer copies it (one copy per site) and imports your logins. macOS will ask to let `security` use **"Chrome Safe Storage"**: enter your Mac password and click **Always Allow**. Quit Chrome first so the copy gets every login.
+   On Windows, logins can't be copied, so a Chrome window opens for each site: log in, then close it.
+2. **Phone number** (for application forms) and **Gemini API key** (free at [aistudio.google.com](https://aistudio.google.com)). Gemini builds your search keywords, answers form questions, and ranks posts and people. Your resume and answers are sent to Google.
+3. **Your job-search profile.** Put your resume PDF(s) in your jobsurfer folder (see [Your files](#7-your-files)) first. Then answer the questions (salary, notice period, locations, roles you want or want to avoid...). Gemini turns your resume and the answers into `profile.json`, which opens in a text editor for you to check.
+
+Rebuild the profile any time (new resume, new direction):
+
+```bash
+jobsurfer profile
+```
+
+You can also edit `profile.json` by hand; bots re-read it whenever it changes. Set `"on": false` on a track to stop searching it.
+
+> If you use several resumes, give LinkedIn's saved resumes **the same file names** as the PDFs in your folder, so the bot can pick the right one per job.
+
+---
+
+## 3. How running a bot works
+
+```bash
+jobsurfer <bot> [options]
+```
+
+- The bot starts **in the background** and opens its own Chrome window. Leave that window open; you can keep using your computer. The computer is kept awake while it runs.
+- A few bots ask you questions in the terminal first, then go to the background.
+- Every bot has:
+  - `--dry-run`: does everything except the final click (apply, send, follow) and records nothing. **Use it first.**
+  - `--help`: lists the bot's options.
+  - `--selftest`: checks the bot's logic offline.
+- Two bots that use the same site's browser can't run at once. The second one refuses to start; queue it instead (see [section 5](#5-running-bots-one-after-another)).
+
+Managing bots:
+
+| Command | What it does |
+|---|---|
+| `jobsurfer status` | which bots are running, and how each one's last run ended |
+| `jobsurfer logs <bot>` | watch a bot's progress live (Ctrl+C stops watching, not the bot) |
+| `jobsurfer stop <bot>` | stop one bot (`jobsurfer stop all` stops every bot) |
+| `jobsurfer wait [bot]` | wait until that bot, or every bot, has finished |
+| `jobsurfer login <site>` | log in again if a bot says you're logged out (`linkedin`, `naukri`, `wellfound`) |
+| `jobsurfer dashboard` | open the results page |
+
+---
+
+## 4. The bots
+
+### Applying to jobs
+
+#### `linkedin-apply`: Easy Apply on LinkedIn
+
+```bash
+jobsurfer linkedin-apply --limit 5 --dry-run   # fill the forms, never submit
+jobsurfer linkedin-apply --limit 20            # real applications
+```
+
+- Searches every query in your profile in each of your search areas (home area, relocation cities, remote), for jobs posted in the past week.
+- Opens only Easy Apply jobs whose title passes your profile's title filter.
+- Picks the right resume and answers the form using your answers, then profile rules, then Gemini.
+- A question nobody can answer discards that application and goes to the dashboard's **Questions** tab. Once you answer it there, every bot reuses the answer.
+- Matching jobs **without** Easy Apply are saved to the dashboard's **Apply on company site** tab.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--limit N` | 20 | max applications this run |
+| `--pages N` | 3 | result pages per search (25 jobs each) |
+| `--min-delay` / `--max-delay` | 30 / 120 | seconds between applications |
+| `--search-only` | | apply to nothing; just save matching jobs |
+| `--backfill` | | fetch descriptions for past applications that have none, then exit |
+
+LinkedIn has a daily Easy Apply limit (around 30–40); the bot stops by itself when it appears.
+
+#### `linkedin-search`: find jobs without applying
+
+```bash
+jobsurfer linkedin-search
+```
+
+Same search as `linkedin-apply` (up to 100 jobs), but it applies to nothing. Matching jobs are saved for you to review.
+
+#### `naukri`: apply on Naukri (India only)
+
+```bash
+jobsurfer naukri --limit 3 --dry-run
+jobsurfer naukri --limit 20
+```
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--limit N` | 20 | max applications (Naukri caps ~50/day) |
+| `--pages N` | 2 | result pages per search (20 jobs each) |
+| `--days N` | 7 | only jobs posted in the last N days |
+
+It answers Naukri's recruiter chatbot questions the same way the LinkedIn forms are answered.
+
+#### `wellfound`: apply on Wellfound
+
+```bash
+jobsurfer wellfound --limit 3 --dry-run
+jobsurfer wellfound --limit 15
+```
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--limit N` | 15 | max applications |
+| `--scrolls N` | 4 | scroll rounds per search (more = more jobs) |
+
+Location and remote filters are whatever your saved search on Wellfound already has, so set them on the site once.
+
+### Finding posts
+
+#### `linkedin-hiring-posts`: posts from people hiring for your roles
+
+```bash
+jobsurfer linkedin-hiring-posts --searches 2 --dry-run
+jobsurfer linkedin-hiring-posts --searches 10
+```
+
+- Searches LinkedIn posts like `hiring "content writer"` (latest posts from the past week), one search term from your profile at a time.
+- Terms searched longest ago go first, so repeated runs cover your whole list.
+- Keeps only posts under 7 days old whose text reads as *hiring*, not as someone *looking for* a job.
+- Results go to the dashboard's **Posts** tab, with links, emails found in the post, and the author.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--searches N` | 10 | searches this run |
+| `--scrolls N` | 6 | scroll rounds per search (~10 posts each) |
+
+#### `linkedin-posts`: posts about anything you describe
+
+```bash
+jobsurfer linkedin-posts --prompt "Zomato referral" --searches 10
+jobsurfer linkedin-posts --prompt "hackathons in Delhi" --within month --searches 5 --dry-run
+```
+
+1. On the first run of a prompt, Gemini writes about 30 search queries for it. They're saved in `linkedin/prompts/<prompt>/keywords.csv`; edit them freely.
+2. Each search collects posts, and Gemini judges each one against your prompt.
+3. Only relevant posts get their link saved. Rejected ones are kept too, marked "no", so you can check the judging.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--prompt "..."` | (required) | what to look for |
+| `--searches N` | 10 | searches this run |
+| `--within day\|week\|month` | week | how recent the posts must be |
+| `--regen` | | ask Gemini for a fresh keyword list |
+| `--refilter` | | re-judge posts a failed Gemini call left blank (no browser) |
+
+### Connecting with people
+
+#### `linkedin-connect`: connection requests to a list of people
+
+```bash
+jobsurfer linkedin-connect                                   # asks for the file
+jobsurfer linkedin-connect --file ~/people.csv --limit 10
+jobsurfer linkedin-connect --file ~/people.json --dry-run
+```
+
+It asks: **"CSV or JSON of LinkedIn profile URLs"**. Press Enter to use every CSV in `profile_data/` instead.
+
+The file can be in any shape: the bot pulls out every `linkedin.com/in/...` link, whatever the column name or JSON structure. For example:
+
+```csv
+name,linkedin
+Jane Doe,https://www.linkedin.com/in/jane-doe/
+```
+
+```json
+["https://www.linkedin.com/in/jane-doe/", {"url": "https://www.linkedin.com/in/john-roe"}]
+```
+
+For each person it opens the profile, finds *their* Connect button (top card or the **More** menu), and sends without a note. It then checks that the request shows as Pending. People already contacted by any bot are skipped.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--file PATH` | `profile_data/*.csv` | the list of profile URLs |
+| `--limit N` | 20 | max requests this run (LinkedIn allows ~100/week) |
+| `--min-delay` / `--max-delay` | 20 / 120 | seconds between requests |
+
+#### `linkedin-company-people`: the right people at a list of companies
+
+```bash
+jobsurfer linkedin-company-people        # asks for the file, who, and how many
+jobsurfer linkedin-company-people --file ~/companies.csv --who "CTO / CEO / founder" --per-company 3
+jobsurfer linkedin-company-people --file ~/companies.json --who "recruiter / HR" --per-company 2 --dry-run
+```
+
+It asks three questions:
+
+1. **Path to the CSV or JSON of LinkedIn company URLs.** Any shape again: every `linkedin.com/company/...` link is used.
+2. **What kind of employees do you want to connect with?** Any roles, in your own words: `CTO / CEO / founder`, `recruiter / HR / talent acquisition`, `engineering manager for data teams`, `product designers`...
+3. **How many people per company** (1–10).
+
+For each company:
+
+1. Gemini turns your answer into a few title keywords (e.g. *recruiter / HR* → Recruiter, Talent Acquisition, Human Resources, HR Business Partner...).
+2. Each keyword is searched on the company's **People** tab, and every person card is collected.
+3. Gemini reads the full card texts and ranks them against what you asked for. This catches people a keyword would miss, like a "Global Head of Talent" when you asked for HR. If Gemini is unavailable, cards are ranked by word overlap instead.
+4. Working down the ranked list, the bot opens each profile and sends a connection request. If the person only offers **Follow**, it follows them. It stops once it has the number you asked for at that company.
+
+Run it again with the same file and the same "who" answer, and it carries on where it stopped: companies already done are skipped. A different "who" answer counts separately, so you can run *founders* and then *recruiters* over the same list. People any bot has already contacted are never contacted twice.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--file PATH` | (asked) | companies CSV/JSON |
+| `--who "..."` | (asked) | who to connect with |
+| `--per-company N` | 3 | people per company, 1–10 |
+| `--min-delay` / `--max-delay` | 20 / 120 | seconds between people |
+
+Requests from this bot count toward the same ~100/week LinkedIn limit as `linkedin-connect`. Both bots stop when LinkedIn shows the weekly-limit message.
+
+---
+
+## 5. Running bots one after another
+
+Put `jobsurfer wait` between them:
+
+```bash
+jobsurfer linkedin-apply --limit 10; jobsurfer wait; jobsurfer linkedin-company-people --file ~/companies.csv --who "CTO / founder" --per-company 3; jobsurfer wait; jobsurfer linkedin-hiring-posts
+```
+
+- Give every option on the command line, as above. Otherwise a bot that asks questions waits for your answer in the middle of the chain.
+- Keep the terminal open until the last bot has started.
+- `jobsurfer wait linkedin-apply` waits for that bot only; plain `jobsurfer wait` waits for every running bot.
+
+Example routines:
+
+```bash
+# morning: apply, then collect hiring posts
+jobsurfer linkedin-apply --limit 20; jobsurfer wait; jobsurfer linkedin-hiring-posts --searches 10
+
+# outreach: founders at target companies, then recruiters at the same companies
+jobsurfer linkedin-company-people --file ~/targets.csv --who "founder / CEO" --per-company 2; jobsurfer wait; \
+jobsurfer linkedin-company-people --file ~/targets.csv --who "recruiter / HR" --per-company 2
+```
+
+Bots that use **different** sites (e.g. `naukri` and `linkedin-apply`) can run at the same time; just start both.
+
+---
+
+## 6. The dashboard
+
+```bash
+jobsurfer dashboard
+```
+
+Opens a page on your own computer (nothing is put online). Ctrl+C in the terminal stops it.
+
+| Tab | What's there |
+|---|---|
+| **Questions** | form questions the bots couldn't answer. Type the answer and Save; every bot uses it from then on. Gemini's reason for not answering is shown. |
+| **Posts** | hiring posts and `linkedin-posts` results, filterable by prompt, age, verdict and text |
+| **Applied** | every application on every site, with status and the search that found it |
+| **Apply on company site** | matching LinkedIn jobs without Easy Apply. Open one, apply on the company site, tick it off. |
+| **Connections** | everyone `linkedin-connect` and `linkedin-company-people` reached: company, headline, which "who" search picked them (and their rank), and status. Filter by search or show failed attempts too. |
+
+Press **Refresh** to load new results while bots are running.
+
+---
+
+## 7. Your files
+
+Everything lives in your jobsurfer folder: `~/jobsurfer` by default, or the folder set in the `JOBSURFER_HOME` environment variable.
+
+| Path | What |
+|---|---|
+| `*.pdf` | your resume(s); `resume.pdf` is the default one |
+| `profile.json` | your search keywords, title filters, locations and form facts (edit freely) |
+| `.env` | phone, Gemini key and Chrome profile name (private, never shared) |
+| `jobsurfer.db` | every result (SQLite); the dashboard reads it |
+| `linkedin/`, `naukri/`, `wellfound/` | each bot's own Chrome copy (`chrome_data`, holds your logins) and data |
+| `profile_data/*.csv` | default people list for `linkedin-connect` |
+| `logs/` | one log file per bot run |
+
+Keep your company and people lists anywhere; pass their path with `--file`.
+
+---
+
+## 8. Troubleshooting
+
+| Problem | Fix |
+|---|---|
+| "Not logged in to LinkedIn" | `jobsurfer login linkedin`: log in in the window that opens, close it, start the bot again |
+| "... is already using the linkedin browser" | another LinkedIn bot is running. `jobsurfer wait`, or `jobsurfer stop <bot>` |
+| "Run `jobsurfer init` first" | setup hasn't been done on this computer |
+| A bot stopped early | `jobsurfer status` shows the last line; `jobsurfer logs <bot>` shows everything |
+| "weekly_limit" / "daily limit" in the log | LinkedIn's own cap. Wait a few days (invitations) or until tomorrow (Easy Apply). |
+| Lots of "gemini ... 503" lines | Google's free models are busy. The bots fall back to other models, or to simple rules, by themselves. |
+| A new command or option is missing | update: run the install line from [section 1](#1-install) again |
+| Logins vanished after a Chrome update | run `jobsurfer init` again; it re-imports your logins without touching anything else |
+
+---
+
+## 9. Command cheat sheet
+
+```bash
+# setup
+jobsurfer init                      # first time: profile copy, keys, job-search profile
+jobsurfer profile                   # rebuild the job-search profile from your resume
+
+# apply
+jobsurfer linkedin-apply  [--limit 20] [--pages 3] [--search-only] [--dry-run]
+jobsurfer linkedin-search
+jobsurfer naukri          [--limit 20] [--pages 2] [--days 7] [--dry-run]
+jobsurfer wellfound       [--limit 15] [--scrolls 4] [--dry-run]
+
+# posts
+jobsurfer linkedin-hiring-posts [--searches 10] [--scrolls 6] [--dry-run]
+jobsurfer linkedin-posts --prompt "..." [--searches 10] [--within week] [--regen] [--refilter] [--dry-run]
+
+# people
+jobsurfer linkedin-connect        [--file people.csv|.json] [--limit 20] [--dry-run]
+jobsurfer linkedin-company-people [--file companies.csv|.json] [--who "CTO / founder"] [--per-company 3] [--dry-run]
+
+# manage
+jobsurfer status | logs <bot> | stop <bot|all> | wait [bot] | login <site> | dashboard
+```
