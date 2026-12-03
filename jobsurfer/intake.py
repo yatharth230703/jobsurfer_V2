@@ -8,6 +8,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 import urllib.parse as up
 import urllib.request
 
@@ -61,7 +62,9 @@ with your job titles and accept or reject every job by its title, so precise tit
 
 7. home_area: the metro area around their city as job sites name it.
    - name: short label, e.g. "Delhi NCR", "Greater Berlin".
-   - metro_search: the word(s) to look the metro area up on LinkedIn, e.g. "Delhi", "Berlin", "Bay Area".
+   - metro_search: the shortest common name of the metro area, which LinkedIn's location search turns into its
+     "Greater ... Area" entry: "Delhi" for New Delhi or Gurugram, "Berlin", "Bay Area" for San Jose. Never the
+     candidate's exact city name when a shorter metro name exists.
    - places: lowercase names of every city/district within commuting distance as they appear in job locations,
      including the city itself (e.g. delhi, new delhi, gurugram, gurgaon, noida, faridabad, ghaziabad).
    - naukri: Naukri's location name for that metro if the country is India (e.g. "delhi ncr"), else "".
@@ -152,12 +155,15 @@ def geo_lookup(text, types="POPULATED_PLACE,ADMIN_DIVISION_2,MARKET_AREA"):
     """[(id, name)] from LinkedIn's public location typeahead (the one its logged-out job search uses)."""
     url = ("https://www.linkedin.com/jobs-guest/api/typeaheadHits?typeaheadType=GEO&"
            + up.urlencode({"geoTypes": types, "query": text}))
-    try:
-        with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"}), timeout=20) as r:
-            return [(h["id"], h["displayName"]) for h in json.load(r)]
-    except Exception as e:
-        print(f"  (LinkedIn location lookup failed for {text!r}: {e})")
-        return []
+    for wait in (5, 15, 30, None):  # LinkedIn rate-limits this public lookup (429) in short bursts
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"}), timeout=20) as r:
+                return [(h["id"], h["displayName"]) for h in json.load(r)]
+        except Exception as e:
+            if getattr(e, "code", None) != 429 or wait is None:
+                print(f"  (LinkedIn location lookup failed for {text!r}: {e})")
+                return []
+            time.sleep(wait)
 
 
 def pick_geo(city, metro):
@@ -253,7 +259,13 @@ def run(argv=()):
         pdfs = sorted(HOME.glob("*.pdf"))
     if not env("GROQ_API_KEY"):
         raise SystemExit("Building your search keywords needs a (free) Groq key: rerun `jobsurfer init` and add one.")
-    p = build(questions(), pdfs)
+    saved = HOME / "intake.json"  # the answers, kept even if building fails, so a rerun needn't ask again
+    if saved.exists() and ask_yes(f"Reuse the answers you gave last time ({saved.name})?"):
+        q = json.loads(saved.read_text(encoding="utf-8"))
+    else:
+        q = questions()
+        saved.write_text(json.dumps(q, indent=2, ensure_ascii=False), encoding="utf-8")
+    p = build(q, pdfs)
     if profile.PATH.exists():
         profile.PATH.replace(profile.PATH.with_name("profile.old.json"))
     profile.PATH.write_text(json.dumps(p, indent=2, ensure_ascii=False), encoding="utf-8")

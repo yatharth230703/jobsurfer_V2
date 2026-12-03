@@ -13,8 +13,9 @@ import urllib.request
 from jobsurfer import HOME, db, env, profile
 
 PHONE = env("PHONE")  # no phone set -> phone questions count as unknown and go to the user
-# Groq's free tier (Dec 2026): each model allows 1000 requests/day and 8000 tokens/min. Tried in order; a 429 skips the
-# model for as long as Groq's retry-after says, any other error falls through to the next.
+# Groq's free tier (Dec 2026): each model allows 1000 requests/day and 8000 tokens/min (input + output). A 429 is
+# nearly always the per-minute token cap (building a profile uses ~5000): the model is skipped for as long as Groq's
+# retry-after says. Any other error falls through to the next model.
 MODELS = ("openai/gpt-oss-120b", "openai/gpt-oss-20b")  # qwen/qwen3.8-27b invents experience ("3 years of Python")
 CREDENTIAL = re.compile(r"certifi|licen[cs]|registered (with|pharmacist|nurse)|membership|member id", re.I)
 # Asking applicants to pay is a classic scam: never answered, so the form is dropped and the question goes to the user.
@@ -87,7 +88,9 @@ def ai_json(prompt, pdfs=(), models=MODELS, timeout=60):
         for model in models:
             if time.time() < _cooldown.get(model, 0):
                 continue
-            body = {"model": model, "response_format": {"type": "json_object"},
+            # low reasoning: at the default (medium) gpt-oss spends the free per-minute token budget thinking and
+            # returns nothing; Groq's strict JSON mode then fails with 400 json_validate_failed, so the reply is parsed here
+            body = {"model": model, "reasoning_effort": "low",
                     "messages": [{"role": "system", "content": "Reply with one JSON object and nothing else."},
                                  {"role": "user", "content": files + prompt}]}
             req = urllib.request.Request("https://api.groq.com/openai/v1/chat/completions", data=json.dumps(body).encode(),
@@ -95,7 +98,11 @@ def ai_json(prompt, pdfs=(), models=MODELS, timeout=60):
                                                   "User-Agent": "jobsurfer"})  # Groq's CDN blocks Python's default agent
             try:
                 with urllib.request.urlopen(req, timeout=timeout) as r:
-                    return json.loads(json.load(r)["choices"][0]["message"]["content"])
+                    text = json.load(r)["choices"][0]["message"]["content"].strip()
+                try:
+                    return json.loads(text)
+                except ValueError:  # wrapped in ```json fences or a sentence
+                    return json.loads(text[text.find("{"):text.rfind("}") + 1])
             except Exception as e:
                 if getattr(e, "code", None) == 429:
                     _cooldown[model] = time.time() + float(e.headers.get("retry-after") or 60)
