@@ -3,7 +3,7 @@ name = "jobsurfer"
 version = "0.1.0"
 description = "Job-search bots for LinkedIn, Naukri and Wellfound, driven through your own logged-in Chrome"
 requires-python = ">=3.10"
-dependencies = ["playwright>=1.50", "openpyxl>=3.1"]
+dependencies = ["playwright>=1.50", "openpyxl>=3.1", "pypdf>=5.0"]
 
 [project.scripts]
 jobsurfer = "jobsurfer.cli:main"

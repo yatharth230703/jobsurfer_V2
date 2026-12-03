@@ -5,7 +5,7 @@
     jobsurfer wellfound --selftest
 
 Own Chrome profile copy (wellfound/chrome_data), human mouse helpers (sr), and profile.json's keywords, title filter
-and answers (answers.py: the user's answers, profile rules, then Gemini with the resume + profile).
+and answers (answers.py: the user's answers, profile rules, then Groq with the resume + profile).
 Search: each keyword is typed into Wellfound's role box as a free-text term; location/remote filters are whatever
 the user's saved Wellfound search already has. Off-platform jobs are hidden via Wellfound's own checkbox.
 """
@@ -187,8 +187,8 @@ def main():
     args = ap.parse_args()
     if args.selftest:
         return selftest()
-    if not env("GEMINI_API_KEY"):
-        raise SystemExit("Wellfound's open questions need a Gemini key: rerun `jobsurfer init` to add one.")
+    if not env("GROQ_API_KEY"):
+        raise SystemExit("Wellfound's open questions need a Groq key: rerun `jobsurfer init` to add one.")
 
     done, seen = db.done_ids("Wellfound", RETRY_STATUSES), set()
     queries = profile.search_queries()

@@ -54,8 +54,8 @@ jobsurfer init
 
 1. **Chrome profile.** Pick the Chrome profile that's logged in to your job sites. On a Mac, jobsurfer copies it (one copy per site) and imports your logins. macOS will ask to let `security` use **"Chrome Safe Storage"**: enter your Mac password and click **Always Allow**. Quit Chrome first so the copy gets every login.
    On Windows, logins can't be copied, so a Chrome window opens for each site: log in, then close it.
-2. **Phone number** (for application forms) and **Gemini API key** (free at [aistudio.google.com](https://aistudio.google.com)). Gemini builds your search keywords, answers form questions, and ranks posts and people. Your resume and answers are sent to Google.
-3. **Your job-search profile.** Put your resume PDF(s) in your jobsurfer folder (see [Your files](#7-your-files)) first. Then answer the questions (salary, notice period, locations, roles you want or want to avoid...). Gemini turns your resume and the answers into `profile.json`, which opens in a text editor for you to check.
+2. **Phone number** (for application forms) and **Groq API key** (free at [console.groq.com/keys](https://console.groq.com/keys)). Groq builds your search keywords, answers form questions, and ranks posts and people. Your resume's text and answers are sent to Groq.
+3. **Your job-search profile.** Put your resume PDF(s) in your jobsurfer folder (see [Your files](#7-your-files)) first. Then answer the questions (salary, notice period, locations, roles you want or want to avoid...). Groq turns your resume and the answers into `profile.json`, which opens in a text editor for you to check.
 
 Rebuild the profile any time (new resume, new direction):
 
@@ -109,7 +109,7 @@ jobsurfer linkedin-apply --limit 20            # real applications
 
 - Searches every query in your profile in each of your search areas (home area, relocation cities, remote), for jobs posted in the past week.
 - Opens only Easy Apply jobs whose title passes your profile's title filter.
-- Picks the right resume and answers the form using your answers, then profile rules, then Gemini.
+- Picks the right resume and answers the form using your answers, then profile rules, then Groq.
 - A question nobody can answer discards that application and goes to the dashboard's **Questions** tab. Once you answer it there, every bot reuses the answer.
 - Matching jobs **without** Easy Apply are saved to the dashboard's **Apply on company site** tab.
 
@@ -186,8 +186,8 @@ jobsurfer linkedin-posts --prompt "Zomato referral" --searches 10
 jobsurfer linkedin-posts --prompt "hackathons in Delhi" --within month --searches 5 --dry-run
 ```
 
-1. On the first run of a prompt, Gemini writes about 30 search queries for it. They're saved in `linkedin/prompts/<prompt>/keywords.csv`; edit them freely.
-2. Each search collects posts, and Gemini judges each one against your prompt.
+1. On the first run of a prompt, Groq writes about 30 search queries for it. They're saved in `linkedin/prompts/<prompt>/keywords.csv`; edit them freely.
+2. Each search collects posts, and Groq judges each one against your prompt.
 3. Only relevant posts get their link saved. Rejected ones are kept too, marked "no", so you can check the judging.
 
 | Option | Default | Meaning |
@@ -195,8 +195,8 @@ jobsurfer linkedin-posts --prompt "hackathons in Delhi" --within month --searche
 | `--prompt "..."` | (required) | what to look for |
 | `--searches N` | 10 | searches this run |
 | `--within day\|week\|month` | week | how recent the posts must be |
-| `--regen` | | ask Gemini for a fresh keyword list |
-| `--refilter` | | re-judge posts a failed Gemini call left blank (no browser) |
+| `--regen` | | ask Groq for a fresh keyword list |
+| `--refilter` | | re-judge posts a failed Groq call left blank (no browser) |
 
 ### Connecting with people
 
@@ -245,9 +245,9 @@ It asks three questions:
 
 For each company:
 
-1. Gemini turns your answer into a few title keywords (e.g. *recruiter / HR* → Recruiter, Talent Acquisition, Human Resources, HR Business Partner...).
+1. Groq turns your answer into a few title keywords (e.g. *recruiter / HR* → Recruiter, Talent Acquisition, Human Resources, HR Business Partner...).
 2. Each keyword is searched on the company's **People** tab, and every person card is collected.
-3. Gemini reads the full card texts and ranks them against what you asked for. This catches people a keyword would miss, like a "Global Head of Talent" when you asked for HR. If Gemini is unavailable, cards are ranked by word overlap instead.
+3. Groq reads the full card texts and ranks them against what you asked for. This catches people a keyword would miss, like a "Global Head of Talent" when you asked for HR. If Groq is unavailable, cards are ranked by word overlap instead.
 4. Working down the ranked list, the bot opens each profile and sends a connection request. If the person only offers **Follow**, it follows them. It stops once it has the number you asked for at that company.
 
 Run it again with the same file and the same "who" answer, and it carries on where it stopped: companies already done are skipped. A different "who" answer counts separately, so you can run *founders* and then *recruiters* over the same list. People any bot has already contacted are never contacted twice.
@@ -300,7 +300,7 @@ Opens a page on your own computer (nothing is put online). Ctrl+C in the termina
 
 | Tab | What's there |
 |---|---|
-| **Questions** | form questions the bots couldn't answer. Type the answer and Save; every bot uses it from then on. Gemini's reason for not answering is shown. |
+| **Questions** | form questions the bots couldn't answer. Type the answer and Save; every bot uses it from then on. Groq's reason for not answering is shown. |
 | **Posts** | hiring posts and `linkedin-posts` results, filterable by prompt, age, verdict and text |
 | **Applied** | every application on every site, with status and the search that found it |
 | **Apply on company site** | matching LinkedIn jobs without Easy Apply. Open one, apply on the company site, tick it off. |
@@ -318,7 +318,7 @@ Everything lives in your jobsurfer folder: `~/jobsurfer` by default, or the fold
 |---|---|
 | `*.pdf` | your resume(s); `resume.pdf` is the default one |
 | `profile.json` | your search keywords, title filters, locations and form facts (edit freely) |
-| `.env` | phone, Gemini key and Chrome profile name (private, never shared) |
+| `.env` | phone, Groq key and Chrome profile name (private, never shared) |
 | `jobsurfer.db` | every result (SQLite); the dashboard reads it |
 | `linkedin/`, `naukri/`, `wellfound/` | each bot's own Chrome copy (`chrome_data`, holds your logins) and data |
 | `profile_data/*.csv` | default people list for `linkedin-connect` |
@@ -337,7 +337,7 @@ Keep your company and people lists anywhere; pass their path with `--file`.
 | "Run `jobsurfer init` first" | setup hasn't been done on this computer |
 | A bot stopped early | `jobsurfer status` shows the last line; `jobsurfer logs <bot>` shows everything |
 | "weekly_limit" / "daily limit" in the log | LinkedIn's own cap. Wait a few days (invitations) or until tomorrow (Easy Apply). |
-| Lots of "gemini ... 503" lines | Google's free models are busy. The bots fall back to other models, or to simple rules, by themselves. |
+| Lots of "groq ... 429" lines | A free model hit its per-minute or daily limit. The bots fall back to other models, or to simple rules, by themselves. |
 | A new command or option is missing | update: run the install line from [section 1](#1-install) again |
 | Logins vanished after a Chrome update | run `jobsurfer init` again; it re-imports your logins without touching anything else |
 

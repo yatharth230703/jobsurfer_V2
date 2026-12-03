@@ -1,10 +1,10 @@
 """Answers to application-form questions, shared by every apply bot.
 
 Order: the user's own answer (questions table, filled in on the dashboard) -> fixed rules from profile.json ->
-Gemini with the resume + profile. When Gemini can't answer it says why; the question is then saved for the user
+Groq with the resume + profile. When the AI can't answer it says why; the question is then saved for the user
 (dashboard -> Questions) and every bot uses their answer from then on.
 """
-import base64
+import functools
 import json
 import re
 import time
@@ -13,17 +13,16 @@ import urllib.request
 from jobsurfer import HOME, db, env, profile
 
 PHONE = env("PHONE")  # no phone set -> phone questions count as unknown and go to the user
-# Tried in order; 429 (quota) skips a model for 10 min, 503/404 falls through. As of Dec 2026 the free tier serves
-# gemini-4-hydrogen; the bigger Gemini 4 / 3.1 Pro models answer 429 and gemini-2.5-pro 404.
-FLASH = ("gemini-4-hydrogen", "gemini-2.5-flash", "gemini-flash-latest", "gemini-flash-lite-latest")
-PRO = ("gemini-4-hydrogen", "gemini-3.1-pro-preview", "gemini-pro-latest", "gemini-2.5-flash")  # one-off: building the profile
+# Groq's free tier (Dec 2026): each model allows 1000 requests/day and 8000 tokens/min. Tried in order; a 429 skips the
+# model for as long as Groq's retry-after says, any other error falls through to the next.
+MODELS = ("openai/gpt-oss-120b", "openai/gpt-oss-20b")  # qwen/qwen3.8-27b invents experience ("3 years of Python")
 CREDENTIAL = re.compile(r"certifi|licen[cs]|registered (with|pharmacist|nurse)|membership|member id", re.I)
 # Asking applicants to pay is a classic scam: never answered, so the form is dropped and the question goes to the user.
 FEE = re.compile(r"\b(fees?|deposit|refundable|registration (charge|amount)|security (amount|money)|training charges?"
                  r"|pay (an?|the|any|some) (amount|fee|charge))\b", re.I)
 LANG_LEVEL = {"native": r"^native", "fluent": r"^(professional|fluent|full|advanced|proficient)",
               "basic": r"^(conversational|basic|elementary|limited|beginner|intermediate)"}
-_cooldown = {}  # model -> time it returned 429; skipped for 10 min instead of waiting on it every question
+_cooldown = {}  # model -> time its 429 wears off; skipped until then instead of waiting on it every question
 
 
 def norm_q(q):
@@ -62,42 +61,53 @@ def bank_record(q, kind, opts=(), site="", job_url="", answer=None, source="", r
 
 
 def bank_unknown(q, kind, opts, job):
-    """Save a question no one could answer, with Gemini's reason if it gave one (smart_answer puts it on job)."""
+    """Save a question no one could answer, with the AI's reason if it gave one (smart_answer puts it on job)."""
     bank_record(q, kind, opts, job.get("site", ""), job.get("url", ""), reason=job.get("why", {}).get(norm_q(q)))
 
 
-# ---------------- Gemini ----------------
-def gemini_json(prompt, pdfs=(), models=FLASH, timeout=40):
-    """Gemini with the PDFs inline (each labelled with its file name); the parsed JSON reply, or None if all failed."""
-    key = env("GEMINI_API_KEY")
+# ---------------- Groq ----------------
+@functools.cache
+def _pdf_text(path, mtime):
+    from pypdf import PdfReader
+    return "\n".join(pg.extract_text() or "" for pg in PdfReader(path).pages).strip()
+
+
+def pdf_text(pdf):
+    return _pdf_text(str(pdf), pdf.stat().st_mtime)
+
+
+def ai_json(prompt, pdfs=(), models=MODELS, timeout=60):
+    """Groq with each PDF's text (labelled with its file name) before the prompt; the parsed JSON reply, or None."""
+    key = env("GROQ_API_KEY")
     if not key:
         return None
     pdfs = [pdfs] if hasattr(pdfs, "read_bytes") else pdfs
-    parts = []
-    for pdf in pdfs:
-        parts += [{"text": f"File: {pdf.name}"},
-                  {"inline_data": {"mime_type": "application/pdf", "data": base64.b64encode(pdf.read_bytes()).decode()}}]
-    body = {"contents": [{"parts": parts + [{"text": prompt}]}], "generationConfig": {"responseMimeType": "application/json"}}
-    for attempt in range(2):
-        for model in models:  # 503 "high demand" is common; fall through to the next model
-            if time.time() - _cooldown.get(model, 0) < 600:
+    files = "".join(f"=== File: {pdf.name} ===\n{pdf_text(pdf)}\n\n" for pdf in pdfs)
+    for attempt in range(3):
+        for model in models:
+            if time.time() < _cooldown.get(model, 0):
                 continue
-            req = urllib.request.Request(
-                f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
-                data=json.dumps(body).encode(), headers={"Content-Type": "application/json", "x-goog-api-key": key})
+            body = {"model": model, "response_format": {"type": "json_object"},
+                    "messages": [{"role": "system", "content": "Reply with one JSON object and nothing else."},
+                                 {"role": "user", "content": files + prompt}]}
+            req = urllib.request.Request("https://api.groq.com/openai/v1/chat/completions", data=json.dumps(body).encode(),
+                                         headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}",
+                                                  "User-Agent": "jobsurfer"})  # Groq's CDN blocks Python's default agent
             try:
                 with urllib.request.urlopen(req, timeout=timeout) as r:
-                    out = json.load(r)["candidates"][0]["content"]["parts"]
-                return json.loads("".join(p.get("text", "") for p in out if not p.get("thought")))
+                    return json.loads(json.load(r)["choices"][0]["message"]["content"])
             except Exception as e:
                 if getattr(e, "code", None) == 429:
-                    _cooldown[model] = time.time()
-                print(f"     gemini {model} failed: {str(e)[:80]}")
-        time.sleep(15)
+                    _cooldown[model] = time.time() + float(e.headers.get("retry-after") or 60)
+                print(f"     groq {model} failed: {str(e)[:80]}")
+        wait = min(max(_cooldown.get(m, 0) - time.time(), 0) for m in models) or 15  # a model not on a 429 -> 15 s
+        if wait > 120:  # every model is out for the day (or longer than a short pause)
+            return None
+        time.sleep(wait)
     return None
 
 
-AI_PROMPT = """You are filling in a job application form for the candidate whose resume is attached.
+AI_PROMPT = """You are filling in a job application form for the candidate whose resume is above.
 Candidate's own answers about themselves (trust these over anything you infer):
 {facts}
 
@@ -140,41 +150,41 @@ def facts():
 
 
 def ai_answer(q, kind, opts, job):
-    """Ask Gemini once; generic answers go into the bank (reused without AI), job-specific ones only to ai_answers.
-    No answer -> None, with Gemini's reason left in job["why"] for bank_unknown."""
+    """Ask the AI once; generic answers go into the bank (reused without AI), job-specific ones only to ai_answers.
+    No answer -> None, with the AI's reason left in job["why"] for bank_unknown."""
     why = job.setdefault("why", {})
     choices = [o for o in opts if o and not re.match(r"select( an)? option", o, re.I)]
-    reply = gemini_json(AI_PROMPT.format(
+    reply = ai_json(AI_PROMPT.format(
         facts=facts(), title=job.get("title", ""), company=job.get("company", ""), desc=(job.get("desc") or "")[:6000],
         q=q, kind=kind, opts=("Options: " + " | ".join(choices) + "\n") if choices else ""),
         HOME / profile.resume_for(job.get("title", "")))
     if reply is None:
-        why[norm_q(q)] = "Gemini was unavailable (no key, quota or network)."
+        why[norm_q(q)] = "The AI was unavailable (no Groq key, quota or network)."
         return None
     a = str(reply.get("answer") or "").strip() if isinstance(reply, dict) else ""
     if not a or a.lower() in ("null", "none"):
-        why[norm_q(q)] = str(reply.get("needs_user") or "Gemini couldn't answer from your resume and profile.")[:300]
+        why[norm_q(q)] = str(reply.get("needs_user") or "The AI couldn't answer from your resume and profile.")[:300]
         return None
     if choices:
         low = [o.lower().strip() for o in choices]
         if a.lower() not in low:
-            why[norm_q(q)] = f"Gemini's answer {a[:60]!r} isn't one of the options."
+            why[norm_q(q)] = f"The AI's answer {a[:60]!r} isn't one of the options."
             return None
         a = choices[low.index(a.lower())]
     if CREDENTIAL.search(q) and re.match(r"yes\b", a, re.I):
         why[norm_q(q)] = "Asks about a certification or licence: confirm it yourself."
         return None  # second check: never claim a credential, even if the model does
-    print(f"     [gemini{' per-job' if reply.get('job_specific') else ''}] {q[:60]!r} -> {a[:70]!r}")
+    print(f"     [ai{' per-job' if reply.get('job_specific') else ''}] {q[:60]!r} -> {a[:70]!r}")
     if reply.get("job_specific"):
         db.insert("ai_answers", {"time": db.now(), "site": job.get("site", ""), "job": f"{job.get('title', '')} @ {job.get('company', '')}",
                                  "question": q, "answer": a, "job_url": job.get("url", "")})
     else:
-        bank_record(q, kind, opts, job.get("site", ""), job.get("url", ""), answer=a, source="Gemini")
+        bank_record(q, kind, opts, job.get("site", ""), job.get("url", ""), answer=a, source="AI")
     return a
 
 
 def smart_answer(q, kind, opts=(), job=None):
-    """Bank -> rules -> Gemini. None = unknown; the caller saves it with bank_unknown()."""
+    """Bank -> rules -> the AI. None = unknown; the caller saves it with bank_unknown()."""
     a = answer(q, kind, opts)
     if a is None and FEE.search(q):
         print(f"     !! asks the applicant to pay money, left unanswered: {q[:80]!r}")
@@ -219,7 +229,7 @@ def num(n):
 
 
 def answer(q, kind, opts=()):
-    """The user's answer or a fixed rule from profile.json; None if neither knows (Gemini's turn)."""
+    """The user's answer or a fixed rule from profile.json; None if neither knows (the AI's turn)."""
     banked = bank_answer(q, opts)
     if banked is not None:
         return banked
@@ -257,7 +267,7 @@ def answer(q, kind, opts=()):
     if re.search(r"how many years|years of (work )?experience|experience (do you have|in years)|(total|relevant|work) (work )?experience"
                  r"|experience\W*\(?in years", ql) and p.get("experience_years") is not None:
         if re.search(r"experience\s+(do you have\s+)?(in|with|using|of|on)\s+(?!years?\b|total\b)\w", ql):
-            return None  # "experience in Revit" is a skill question -> Gemini, not the total
+            return None  # "experience in Revit" is a skill question -> the AI, not the total
         n = p["experience_years"]
         return years_option(opts, n) if choice else num(n)
     if kind in ("text", "typeahead") and re.search(r"\b(city|location|where are you (based|located)|current location)\b", ql):
@@ -266,7 +276,7 @@ def answer(q, kind, opts=()):
 
 
 def selftest():
-    """Rules against a small profile and a throwaway database (no Gemini)."""
+    """Rules against a small profile and a throwaway database (no AI)."""
     import tempfile
     from pathlib import Path
     tmp = Path(tempfile.mkdtemp())
@@ -277,10 +287,10 @@ def selftest():
         "salary": {"currency": "INR", "current": 0, "expected": 350000},
         "languages": {"English": "fluent", "Hindi": "native"}, "tracks": []}))
     try:
-        assert answer("How many years of experience do you have with Python?*", "text") is None  # skill -> Gemini
+        assert answer("How many years of experience do you have with Python?*", "text") is None  # skill -> the AI
         assert answer("What is your total work experience? (in years)*", "text") == "1"
         assert answer("Total years of experience", "select", ["Select", "0", "1", "2-3"]) == "1"
-        assert answer("Years of experience in sales", "select", ["0", "1"]) is None  # a skill -> Gemini
+        assert answer("Years of experience in sales", "select", ["0", "1"]) is None  # a skill -> the AI
         assert years_option(["0-2 years", "3-5 years"], 1) == "0-2 years" and years_option(["Less than 1", "1+"], 4) == "1+"
         assert years_option(["10", "1 year"], 1) == "1 year"
         assert answer("What is your current CTC?", "text") == "0"
@@ -298,7 +308,7 @@ def selftest():
         assert answer("What is your level of proficiency in Hindi?*", "select", lv) == "Native or bilingual"
         assert answer("What is your level of proficiency in Punjabi?*", "select", lv) is None
         assert answer("Current city", "text") == "Faridabad"
-        assert answer("Are you comfortable commuting?", "select", ["Select an option", "Yes", "No"]) is None  # -> Gemini
+        assert answer("Are you comfortable commuting?", "select", ["Select an option", "Yes", "No"]) is None  # -> the AI
         job = {"title": "x"}
         assert smart_answer("Are you ok with a minimal commitment fee (fully refunded)?", "radio", ["Yes", "No"], job) is None
         assert "scam" in job["why"][norm_q("Are you ok with a minimal commitment fee (fully refunded)?")]
@@ -312,7 +322,7 @@ def selftest():
         db.run("UPDATE questions SET answer = 'no', answered_by = 'you'")
         assert answer("Are you CPC certified?", "radio", ["Yes", "No"]) == "No"  # the user's answer beats every rule
         assert answer("Are you CPC certified?", "radio", ["Certified", "Not yet"]) is None  # doesn't fit these options
-        bank_record(q, "radio", ["Yes", "No"], answer="Yes", source="Gemini")  # never overwrites the user's answer
+        bank_record(q, "radio", ["Yes", "No"], answer="Yes", source="AI")  # never overwrites the user's answer
         assert db.rows("SELECT answer FROM questions")[0]["answer"] == "no"
     finally:
         profile.PATH, db.DB, db._conn = real_path, real_db, None

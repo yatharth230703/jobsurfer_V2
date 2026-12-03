@@ -51,7 +51,7 @@ SEEK_SIGNALS = _r(
     r"\bplease (?:refer|help me find)\b", r"\blaid off\b", r"\bmy (?:resume|cv) is (?:attached|below)\b",
     r"\bopen to (?:new )?(?:opportunit|roles|work)", r"\breferral (?:request|needed)\b", r"\blooking for (?:a )?(?:job|referral)\b",
 )
-MIN_SCORE = 2  # ponytail: regex score; the AI step does the real judging, this only drops obvious non-hiring posts
+MIN_SCORE = 2  # ponytail: regex score; Groq step does the real judging, this only drops obvious non-hiring posts
 
 
 def classify(text, open_to_work_badge=False):

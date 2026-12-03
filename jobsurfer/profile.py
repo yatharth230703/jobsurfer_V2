@@ -1,6 +1,6 @@
 """The user's job-search profile, HOME/profile.json: search keywords, title filter, locations and form facts.
 
-Written by `jobsurfer profile` (questions + Gemini), then edited by hand; bots re-read it whenever it changes.
+Written by `jobsurfer profile` (questions + Groq), then edited by hand; bots re-read it whenever it changes.
 Set "on": false on a track to stop searching it.
 """
 import json

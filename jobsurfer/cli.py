@@ -39,7 +39,7 @@ LOGS = HOME / "logs"
 
 USAGE = f"""jobsurfer: job-search bots. Your files live in {HOME}
 
-  jobsurfer init                 one-time setup: copies your logged-in Chrome profile, asks for phone + Gemini key,
+  jobsurfer init                 one-time setup: copies your logged-in Chrome profile, asks for phone + Groq key,
                                  then builds your job-search profile
   jobsurfer profile              rebuild your job-search profile (keywords, filters, form answers) from your resume
   jobsurfer dashboard            open the dashboard: answer questions, see posts, applications and jobs to apply to by hand
@@ -258,8 +258,8 @@ def win_init():
 
 def ask_keys():
     for key, ask in (("PHONE", "Phone number for application forms"),
-                     ("GEMINI_API_KEY", "Gemini API key (free at aistudio.google.com). Builds your search keywords and answers\n"
-                                        "  form questions. Your resume and answers are sent to Google")):
+                     ("GROQ_API_KEY", "Groq API key (free at console.groq.com/keys). Builds your search keywords and answers\n"
+                                      "  form questions. Your resume's text and answers are sent to Groq")):
         if not env(key) and (v := input(f"{ask}, or Enter to skip: ").strip()):
             set_env(key, v)
     from jobsurfer import intake

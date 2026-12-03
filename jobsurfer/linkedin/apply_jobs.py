@@ -6,7 +6,7 @@
 Searches every query in profile.json once per search area (home area, relocation cities, remote).
 Only Easy Apply jobs posted in the past week whose title passes the profile's title filter are opened; matching jobs
 without Easy Apply are saved for applying by hand (dashboard -> Apply on company site).
-Form answers come from answers.py: the user's own answers, profile rules, then Gemini. A question nobody can answer
+Form answers come from answers.py: the user's own answers, profile rules, then Groq. A question nobody can answer
 discards the application and goes to the dashboard; once answered there, every bot uses it.
 """
 import argparse
@@ -341,7 +341,7 @@ def read_job(page):
 
 def apply_open_job(page, job, dry_run):
     """Job is selected in the search page. Returns a status string."""
-    job.update(desc=job_description(page), site="LinkedIn", url=f"https://www.linkedin.com/jobs/view/{job['id']}/")  # Gemini context
+    job.update(desc=job_description(page), site="LinkedIn", url=f"https://www.linkedin.com/jobs/view/{job['id']}/")  # Groq context
     # the card said Easy Apply, so wait for the pane to load the button instead of checking once
     # LinkedIn serves this as a <button> or an <a>, depending on the build
     btn = page.locator(':is(button, a)[aria-label="Easy Apply to this job"]:visible, :is(button, a)[aria-label^="Continue applying"]:visible').first

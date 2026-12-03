@@ -90,7 +90,7 @@ def chat_options(page, kind):
 
 
 def answer(q, kind, opts=(), job=None):
-    """Bank -> rules -> Gemini (smart_answer). Gender is never guessed: the user answers it on the dashboard."""
+    """Bank -> rules -> Groq (smart_answer). Gender is never guessed: the user answers it on the dashboard."""
     banked = bank_answer(q, opts)
     if banked is not None:
         return banked

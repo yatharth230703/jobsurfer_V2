@@ -3,10 +3,10 @@
 
     jobsurfer linkedin-company-people --file companies.csv --who "CTO / founder" --per-company 3
 
-1. Gemini turns --who into a few short title keywords (once per run).
+1. Groq turns --who into a few short title keywords (once per run).
 2. Each keyword loads <company>/people/?keywords=<kw> (LinkedIn's own employee filter); every card is collected.
-3. Gemini ranks the full card texts (name, headline, mutuals) against --who, so "Head of Talent" can match "HR"
-   even though no keyword said so. Without Gemini, cards are ranked by word overlap with --who and the keywords.
+3. Groq ranks the full card texts (name, headline, mutuals) against --who, so "Head of Talent" can match "HR"
+   even though no keyword said so. Without Groq, cards are ranked by word overlap with --who and the keywords.
 4. Down the ranked list: open the profile, Connect (send_request.connect); if the person only offers Follow, follow.
    Stops at K successes per company. People already in the connections table are skipped, whatever bot sent them.
 """
@@ -18,7 +18,7 @@ from urllib.parse import quote
 from playwright.sync_api import TimeoutError as PWTimeout, sync_playwright
 
 from jobsurfer import PROFILE, db
-from jobsurfer.answers import gemini_json
+from jobsurfer.answers import ai_json
 from jobsurfer.linkedin import send_request as sr
 
 DONE = ("sent", "sent_unverified", "already_pending", "followed", "follow_unverified", "dry_run_ok", "dry_run_follow")
@@ -34,7 +34,7 @@ CARDS_JS = """() => [...document.querySelectorAll('main li')].flatMap(li => {
 
 def keywords_for(who):
     words = [w.strip() for w in re.split(r"[/,;|]| or ", who) if w.strip()]
-    out = gemini_json(f"""I want to find employees of a company on LinkedIn who are: {who}
+    out = ai_json(f"""I want to find employees of a company on LinkedIn who are: {who}
 Give 3 to 6 short job-title search terms (1-3 words each) that such people put in their LinkedIn headline,
 most common first. Include the user's own terms if they are titles. Reply as JSON: {{"keywords": ["..."]}}""")
     kws = [k.strip() for k in (out or {}).get("keywords", []) if isinstance(k, str) and k.strip()]
@@ -44,7 +44,7 @@ most common first. Include the user's own terms if they are titles. Reply as JSO
 def rank(cards, who, kws):
     """Indexes into cards, best match first, only people who fit."""
     lines = "\n".join(f"{i}: " + re.sub(r"\s+", " ", c["text"])[:300] for i, c in enumerate(cards))
-    out = gemini_json(f"""Pick the LinkedIn profiles that match this description: {who}
+    out = ai_json(f"""Pick the LinkedIn profiles that match this description: {who}
 Judge by the role in each headline (title, seniority, function), not by keyword overlap. Leave out people who
 clearly don't fit. Order best match first.
 Profiles (id: card text):
@@ -53,7 +53,7 @@ Reply as JSON: {{"ranked": [ids]}}""")
     if out and isinstance(out.get("ranked"), list):
         ids = [i for i in out["ranked"] if isinstance(i, int) and 0 <= i < len(cards)]
         return list(dict.fromkeys(ids))
-    # ponytail: word-overlap fallback when Gemini is down; misses synonyms ("Head of Talent" for HR)
+    # ponytail: word-overlap fallback when Groq is down; misses synonyms ("Head of Talent" for HR)
     terms = {w for w in re.findall(r"[a-z]+", f"{who} {' '.join(kws)}".lower()) if len(w) > 1}
     score = {i: len(terms & set(re.findall(r"[a-z]+", c["text"].lower()))) for i, c in enumerate(cards)}
     return sorted((i for i in score if score[i]), key=lambda i: -score[i])
@@ -210,11 +210,11 @@ def main():
 
 def selftest():
     g = globals()  # works whether run as __main__ or imported
-    g["gemini_json"] = lambda prompt: None  # offline: word-overlap fallback
+    g["ai_json"] = lambda prompt: None  # offline: word-overlap fallback
     assert keywords_for("CTO / CEO or founder") == ["CTO", "CEO", "founder"]
     cards = [{"text": "Ann\nProduction Engineer | Lean"}, {"text": "Bob\nCo-Founder & CEO at X"}, {"text": "Cy\nCTO"}]
     assert rank(cards, "CTO / CEO / founder", ["CTO", "CEO", "founder"]) in ([1, 2], [2, 1])
-    g["gemini_json"] = lambda prompt: {"ranked": [2, 2, 9, "x", 0]}
+    g["ai_json"] = lambda prompt: {"ranked": [2, 2, 9, "x", 0]}
     assert rank(cards, "x", []) == [2, 0]
     assert sr.urls_in("https://www.linkedin.com/in/kathrinholzfurtner?miniProfileUrn=urn") == \
         ["https://www.linkedin.com/in/kathrinholzfurtner/"]

@@ -1,6 +1,6 @@
-"""`jobsurfer profile`: a few questions + the resume(s) -> Gemini -> HOME/profile.json, then open it for editing.
+"""`jobsurfer profile`: a few questions + the resume(s) -> Groq -> HOME/profile.json, then open it for editing.
 
-Gemini writes the search keywords (tracks), the title filter and the home-area place names; the questions fill in the
+Groq writes the search keywords (tracks), the title filter and the home-area place names; the questions fill in the
 facts forms ask about (salary, notice, languages...). LinkedIn location ids come from LinkedIn's own public lookup.
 """
 import json
@@ -16,7 +16,7 @@ from jobsurfer import HOME, answers, env, profile
 WORLD_GEO = "92000000"
 JOB_TYPES = ["full-time", "part-time", "internship", "contract", "freelance"]
 
-SYSTEM_PROMPT = """You build a job-search campaign for one candidate. Inputs: their resume(s) (attached PDFs, each
+SYSTEM_PROMPT = """You build a job-search campaign for one candidate. Inputs: their resume(s) (the text of each PDF, each
 preceded by its file name) and their answers to an intake form (below). Bots will search LinkedIn, Naukri and Wellfound
 with your job titles and accept or reject every job by its title, so precise titles matter more than prose.
 
@@ -119,7 +119,7 @@ def ask_pick(text, options, default=1):
 
 
 def questions():
-    """The intake form. Answers go into profile.json; all but these never leave the computer except to Gemini."""
+    """The intake form. Answers go into profile.json; all but these never leave the computer except to Groq."""
     print("\nA few questions about the jobs you want (Enter keeps the [default]).\n")
     q = {}
     q["country"] = ask("1. Which country do you live in?")
@@ -174,17 +174,17 @@ def pick_geo(city, metro):
 def build(q, pdfs):
     intake = {k: v for k, v in q.items()}
     intake["resumes"] = [f.name for f in pdfs]
-    print(f"\nAsking Gemini to build your search from {', '.join(f.name for f in pdfs)} (can take a minute)...")
+    print(f"\nAsking the AI (Groq) to build your search from {', '.join(f.name for f in pdfs)} (can take a minute)...")
     prompt = SYSTEM_PROMPT.format(intake=json.dumps(intake, indent=1, ensure_ascii=False))
-    g = answers.gemini_json(prompt, pdfs, models=answers.PRO, timeout=300)
+    g = answers.ai_json(prompt, pdfs, timeout=300)
     if not isinstance(g, dict) or not g.get("tracks"):
-        raise SystemExit("Gemini didn't return a usable profile. Check the Gemini key, then run `jobsurfer profile` again.")
+        raise SystemExit("The AI didn't return a usable profile. Check the Groq key, then run `jobsurfer profile` again.")
     areas = make_areas(q, g.get("home_area") or {})
     p = assemble(q, g, [f.name for f in pdfs], areas)
     bad = profile.validate(p, [f.name for f in pdfs])
     if bad:
         print(f"Fixing {len(bad)} search queries that the title filter would reject...")
-        g2 = answers.gemini_json(REPAIR_PROMPT.format(bad=bad, prev=json.dumps(g, ensure_ascii=False)), (), answers.PRO, 300)
+        g2 = answers.ai_json(REPAIR_PROMPT.format(bad=bad, prev=json.dumps(g, ensure_ascii=False)), (), timeout=300)
         if isinstance(g2, dict) and g2.get("tracks"):
             p2 = assemble(q, g2, [f.name for f in pdfs], areas)
             bad2 = profile.validate(p2, [f.name for f in pdfs])
@@ -251,8 +251,8 @@ def run(argv=()):
         os.startfile(HOME) if sys.platform == "win32" else subprocess.run(["open", str(HOME)])
         input("Press Enter when they're there...")
         pdfs = sorted(HOME.glob("*.pdf"))
-    if not env("GEMINI_API_KEY"):
-        raise SystemExit("Building your search keywords needs a (free) Gemini key: rerun `jobsurfer init` and add one.")
+    if not env("GROQ_API_KEY"):
+        raise SystemExit("Building your search keywords needs a (free) Groq key: rerun `jobsurfer init` and add one.")
     p = build(questions(), pdfs)
     if profile.PATH.exists():
         profile.PATH.replace(profile.PATH.with_name("profile.old.json"))

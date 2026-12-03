@@ -128,7 +128,7 @@ function questions() {
       ${q.reason && !(q.answer || "").trim() ? `<div class="reason">${esc(q.reason)}</div>` : ""}
       <div class="row">${field(q)}<button class="btn primary" data-save="${esc(q.key)}">Save</button><span class="saved"></span></div>
     </div>`).join("") : `<div class="empty">${st.qAll ? "No questions yet." : "Nothing waiting for you. 🎉"}</div>`}
-    <details><summary>Gemini's job-specific answers (${D.ai_answers.length}), for review</summary>
+    <details><summary>The AI's job-specific answers (${D.ai_answers.length}), for review</summary>
       <div class="scroll"><table><tr><th>When</th><th>Job</th><th>Question</th><th>Answer</th></tr>
       ${D.ai_answers.map(a => `<tr><td class="small">${esc(day(a.time))}</td><td>${link(a.job_url, a.job)}</td><td>${esc(a.question)}</td><td>${esc(a.answer)}</td></tr>`).join("")}
       </table></div></details>`;

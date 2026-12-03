@@ -14,7 +14,7 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS questions (            -- form questions; a blank answer is waiting for the user
     key TEXT PRIMARY KEY, question TEXT, answer TEXT, kind TEXT, options TEXT, site TEXT, times_seen INTEGER DEFAULT 1,
     last_seen TEXT, example_job TEXT, answered_by TEXT, reason TEXT);
-CREATE TABLE IF NOT EXISTS ai_answers (           -- job-specific Gemini answers: logged for review, never reused
+CREATE TABLE IF NOT EXISTS ai_answers (           -- job-specific AI answers: logged for review, never reused
     time TEXT, site TEXT, job TEXT, question TEXT, answer TEXT, job_url TEXT);
 CREATE TABLE IF NOT EXISTS jobs (                 -- every application attempt, latest status per job
     site TEXT, job_id TEXT, title TEXT, company TEXT, location TEXT, url TEXT, status TEXT, query TEXT, time TEXT,

@@ -1,15 +1,15 @@
-"""Find LinkedIn posts matching a free-text goal, as a funnel: Gemini writes broad keywords, Gemini filters the results.
+"""Find LinkedIn posts matching a free-text goal, as a funnel: Groq writes broad keywords, Groq filters the results.
 
     .venv/bin/python find_posts.py --prompt "hackathons in Delhi" --searches 15
     .venv/bin/python find_posts.py --prompt "hackathons in Delhi" --within month --searches 5 --dry-run
-    .venv/bin/python find_posts.py --prompt "hackathons in Delhi" --refilter   # judge posts a failed Gemini call left blank
+    .venv/bin/python find_posts.py --prompt "hackathons in Delhi" --refilter   # judge posts a failed AI call left blank
     .venv/bin/python find_posts.py --selftest
 
-1. First run of a prompt: Gemini writes ~30 queries in broad/medium/narrow tiers, all with the prompt's heavy words
+1. First run of a prompt: Groq writes ~30 queries in broad/medium/narrow tiers, all with the prompt's heavy words
    -> prompts/<slug>/keywords.csv (edit it freely;
-   --regen asks Gemini again). Queries searched longest ago go first.
+   --regen asks Groq again). Queries searched longest ago go first.
 2. Each search: the browser loop from find_hiring_posts.py collects the result cards.
-3. Gemini judges that search's new cards against the prompt while they're still on screen, so only relevant
+3. Groq judges that search's new cards against the prompt while they're still on screen, so only relevant
    posts get their link copied (3 clicks each). Rejected posts are kept too, marked "no", for auditing.
 Output: the posts table, one topic per prompt (dashboard -> Posts).
 """
@@ -27,12 +27,12 @@ from . import find_hiring_posts as fhp  # CARDS_JS, skim_results, copy_link, age
 from . import send_request as sr
 
 from jobsurfer import HOME, PROFILE, db
-from jobsurfer.answers import gemini_json
+from jobsurfer.answers import ai_json
 
 HERE = HOME / "linkedin"
 PROMPTS_DIR = HERE / "prompts"
 WITHIN = {"day": ('"past-24h"', 1440), "week": ('"past-week"', 10080), "month": ('"past-month"', 43200)}
-JUDGE_BATCH = 25  # posts per Gemini filter call
+JUDGE_BATCH = 8  # posts per Groq call: 8 x 1500 chars stays well under the free 8000 tokens/min
 
 KEYWORDS_PROMPT = """You write LinkedIn post-search queries for this goal: {goal}
 
@@ -70,7 +70,7 @@ def search_url(query, date_param):
 
 
 def items(reply, key):
-    """Gemini sometimes drops the wrapper object and replies with the bare list."""
+    """Groq sometimes drops the wrapper object and replies with the bare list."""
     return reply if isinstance(reply, list) else (reply or {}).get(key, []) if isinstance(reply, dict) else []
 
 
@@ -100,7 +100,7 @@ def clean_queries(qs):
 
 
 def tiered_queries(reply):
-    """Gemini's {broad: [...], medium: [...], narrow: [...]} -> [(query, tier)], cleaned and de-duplicated across tiers."""
+    """Groq's {broad: [...], medium: [...], narrow: [...]} -> [(query, tier)], cleaned and de-duplicated across tiers."""
     pairs = [(q, t) for t in TIERS for q in items(reply, t)] if isinstance(reply, dict) else [(q, "") for q in items(reply, "")]
     kept, out = set(clean_queries(q for q, _ in pairs)), []
     for q, t in pairs:
@@ -116,10 +116,10 @@ def load_keywords(goal, regen):
     f = d / "keywords.csv"
     if f.exists() and not regen:
         return [r["query"] for r in csv.DictReader(open(f)) if r["query"].strip()]
-    reply = gemini_json(KEYWORDS_PROMPT.format(goal=goal))
+    reply = ai_json(KEYWORDS_PROMPT.format(goal=goal))
     pairs = tiered_queries(reply)
     if not pairs:
-        raise SystemExit("Gemini returned no usable queries (check GEMINI_API_KEY in .env)")
+        raise SystemExit("Groq returned no usable queries (check GROQ_API_KEY: rerun `jobsurfer init`)")
     d.mkdir(parents=True, exist_ok=True)
     (d / "prompt.txt").write_text(goal + "\n")
     with open(f, "w", newline="") as fh:
@@ -128,7 +128,7 @@ def load_keywords(goal, regen):
         w.writerows(pairs)
     counts = ", ".join(f"{sum(t == x for _, t in pairs)} {x}" for x in TIERS)
     heavy = items(reply, "heavy") if isinstance(reply, dict) else []
-    print(f"Gemini wrote {len(pairs)} queries ({counts}; heavy words: {', '.join(map(str, heavy))}) -> {f.relative_to(HERE)}")
+    print(f"Groq wrote {len(pairs)} queries ({counts}; heavy words: {', '.join(map(str, heavy))}) -> {f.relative_to(HERE)}")
     return [q for q, _ in pairs]
 
 
@@ -141,8 +141,8 @@ def by_staleness(goal, queries):
 
 # ---------------- AI filter ----------------
 def judge(goal, posts, ask=None):
-    """posts: [{id, headline, age, text}] -> {id: ("yes"/"no", reason)}; ids Gemini didn't answer are left out."""
-    ask = ask or gemini_json
+    """posts: [{id, headline, age, text}] -> {id: ("yes"/"no", reason)}; ids Groq didn't answer are left out."""
+    ask = ask or ai_json
     out = {}
     for i in range(0, len(posts), JUDGE_BATCH):
         chunk = [{"id": p["id"], "author_headline": p["headline"], "age": p["age"], "text": p["text"][:1500]}
@@ -176,7 +176,7 @@ def main():
     ap.add_argument("--within", choices=WITHIN, default="week", help="LinkedIn's date-posted filter")
     ap.add_argument("--min-delay", type=float, default=15)
     ap.add_argument("--max-delay", type=float, default=60)
-    ap.add_argument("--regen", action="store_true", help="ask Gemini for a fresh keyword list")
+    ap.add_argument("--regen", action="store_true", help="ask Groq for a fresh keyword list")
     ap.add_argument("--refilter", action="store_true", help="only judge rows with an empty AI verdict; no browser")
     ap.add_argument("--dry-run", action="store_true", help="search and judge, but don't copy links or write the sheet")
     ap.add_argument("--selftest", action="store_true")
@@ -236,7 +236,7 @@ def main():
                 verdicts = judge(goal, fresh) if fresh else {}
                 kept = 0
                 for c in fresh:
-                    verdict, reason = verdicts.get(c["id"], ("", "Gemini failed; run --refilter"))
+                    verdict, reason = verdicts.get(c["id"], ("", "Groq failed; run --refilter"))
                     mark = {"yes": "+", "no": "-"}.get(verdict, "?")
                     print(f"   {mark} {c['author']} ({c['age']}): {c['text'][:80]!r}  [{reason[:50]}]")
                     if verdict != "no":
