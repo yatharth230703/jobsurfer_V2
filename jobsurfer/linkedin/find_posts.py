@@ -295,9 +295,9 @@ def selftest():
         return wrap([{"id": p["id"], "relevant": int(p["id"][1:]) % 2 == 0, "reason": "r"} for p in chunk]
                     + [{"id": "intruder", "relevant": True}, "junk"])
     v = judge("goal", posts, ask=fake)
-    assert calls == [25, 25, 10], calls
+    assert calls == [8] * 7 + [4], calls
     assert items("junk", "verdicts") == [] and items(None, "queries") == []
-    assert len(v) == 35 and "intruder" not in v and "p30" not in v
+    assert len(v) == 52 and "intruder" not in v and "p10" not in v
     assert v["p0"] == ("yes", "r") and v["p1"] == ("no", "r") and v["p50"][0] == "yes"
 
     assert tiered_queries({"heavy": ["Zomato"], "broad": ["Zomato referral", "Zomato hiring"],
