@@ -225,10 +225,15 @@ def init(argv):
     from jobsurfer.linkedin import send_request as sr
     ap = argparse.ArgumentParser(prog="jobsurfer init")
     ap.add_argument("--profile", help="Chrome profile name or folder (asked if not given)")
+    ap.add_argument("--again", action="store_true", help="redo the Chrome setup even though it's done")
     args = ap.parse_args(argv)
     if busy := [b for b, i in runs().items() if i["running"]]:
         die(f"Stop the running bots first: jobsurfer stop all   (running: {', '.join(busy)})")
     HOME.mkdir(parents=True, exist_ok=True)
+    if env("CHROME_PROFILE") and not (args.profile or args.again):  # an update reruns init: ask only what's missing
+        print("Chrome is already set up (`jobsurfer init --again` redoes it, `jobsurfer login <site>` fixes one login).")
+        ask_keys()
+        return
     if WIN:
         win_init()
         return

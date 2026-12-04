@@ -89,7 +89,7 @@ def real_cookies(profile):
     r = subprocess.run(["security", "find-generic-password", "-w", "-s", "Chrome Safe Storage"], capture_output=True, text=True)
     if r.returncode:
         raise SystemExit("macOS didn't hand over Chrome's cookie key (the Keychain prompt was denied or closed).\n"
-                         "Run `jobsurfer init` again and click Allow (or Always Allow) on the prompt.")
+                         "Run `jobsurfer init --again` and click Allow (or Always Allow) on the prompt.")
     pw = r.stdout.strip()
     key = hashlib.pbkdf2_hmac("sha1", pw.encode(), b"saltysalt", 1003, 16).hex()
     with tempfile.TemporaryDirectory() as t:

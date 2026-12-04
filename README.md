@@ -339,7 +339,7 @@ Keep your company and people lists anywhere; pass their path with `--file`.
 | "weekly_limit" / "daily limit" in the log | LinkedIn's own cap. Wait a few days (invitations) or until tomorrow (Easy Apply). |
 | Lots of "groq ... 429" lines | A free model hit its per-minute or daily limit. The bots fall back to other models, or to simple rules, by themselves. |
 | A new command or option is missing | update: run the install line from [section 1](#1-install) again |
-| Logins vanished after a Chrome update | run `jobsurfer init` again; it re-imports your logins without touching anything else |
+| Logins vanished after a Chrome update | run `jobsurfer init --again`; it re-imports your logins without touching anything else |
 
 ---
 
