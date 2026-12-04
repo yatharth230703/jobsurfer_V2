@@ -305,6 +305,7 @@ Opens a page on your own computer (nothing is put online). Ctrl+C in the termina
 | **Applied** | every application on every site, with status and the search that found it |
 | **Apply on company site** | matching LinkedIn jobs without Easy Apply. Open one, apply on the company site, tick it off. |
 | **Connections** | everyone `linkedin-connect` and `linkedin-company-people` reached: company, headline, which "who" search picked them (and their rank), and status. Filter by search or show failed attempts too. |
+| **Profile & key** | your `profile.json` as a form: details forms ask for, job tracks (turn one off, edit its searches, add or delete one), the title filter and search areas. Save keeps the old version as `profile.old.json` and warns about searches the title filter would skip. Also shows the saved Groq key (last 4 characters) and takes a new one, checked with Groq before it is saved. |
 
 Press **Refresh** to load new results while bots are running.
 

@@ -56,6 +56,20 @@ a:hover { text-decoration: underline; }
 .post-text { white-space: pre-wrap; margin-top: 6px; }
 .post-text.clip { max-height: 7.5em; overflow: hidden; }
 .empty { padding: 30px; text-align: center; color: var(--muted); }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px 14px; }
+.f { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--muted); }
+.f input, .f select, .f textarea { font-size: 14px; width: 100%; }
+.f.wide { grid-column: 1 / -1; }
+.f textarea { min-height: 64px; resize: vertical; }
+.f.check { flex-direction: row; align-items: center; gap: 7px; color: var(--text); font-size: 14px; }
+.f.check input { width: auto; }
+h2 { font-size: 15px; margin: 22px 0 4px; }
+.card-head { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; }
+.card-head .grow { flex: 1; }
+.btn.ghost { color: var(--bad); border-color: transparent; background: none; }
+.savebar { position: sticky; bottom: 0; background: var(--bg); border-top: 1px solid var(--line); padding: 10px 0; margin-top: 16px;
+  display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.err { color: var(--bad); font-size: 13px; }
 details summary { cursor: pointer; color: var(--muted); margin: 18px 0 8px; }
 @media (max-width: 640px) { .hide-sm { display: none; } input[type=search] { min-width: 0; } }
 </style>
@@ -68,7 +82,7 @@ details summary { cursor: pointer; color: var(--muted); margin: 18px 0 8px; }
 </div></header>
 <main id="main"><div class="empty">Loading…</div></main>
 <script>
-const TABS = [["questions", "Questions"], ["posts", "Posts"], ["applied", "Applied"], ["external", "Apply on company site"], ["people", "Connections"]];
+const TABS = [["questions", "Questions"], ["posts", "Posts"], ["applied", "Applied"], ["external", "Apply on company site"], ["people", "Connections"], ["profile", "Profile & key"]];
 const REACHED = s => /^(sent|already_pending|followed|follow_unverified)/.test(s || "");
 const APPLIED = s => /^applied|^submitted_unverified|^sent_unverified/.test(s || "");
 let D = null, tab = "questions";
@@ -94,13 +108,14 @@ async function post(path, body) {
 }
 
 function render() {
+  if (P && document.querySelector("[data-p]")) collect();  // keep unsaved profile edits across tabs and refreshes
   const open = D.questions.filter(q => !(q.answer || "").trim()).length;
   document.getElementById("tabs").innerHTML = TABS.map(([k, l]) =>
     `<button class="${k === tab ? "on" : ""}" data-tab="${k}">${l}${k === "questions" && open ? `<span class="badge">${open}</span>` : ""}</button>`).join("");
   document.querySelectorAll("[data-tab]").forEach(b => b.onclick = () => { tab = b.dataset.tab; try { localStorage.setItem("tab", tab); } catch (e) {} render(); });
   const focus = document.activeElement && document.activeElement.id;
-  document.getElementById("main").innerHTML = ({questions, posts, applied, external, people})[tab]();
-  ({questions: bindQuestions, posts: bindPosts, applied: bindApplied, external: bindExternal, people: bindPeople})[tab]();
+  document.getElementById("main").innerHTML = ({questions, posts, applied, external, people, profile: profileTab})[tab]();
+  ({questions: bindQuestions, posts: bindPosts, applied: bindApplied, external: bindExternal, people: bindPeople, profile: bindProfile})[tab]();
   if (focus && document.getElementById(focus)) { const el = document.getElementById(focus); el.focus(); if (el.setSelectionRange && el.type === "search") el.setSelectionRange(el.value.length, el.value.length); }
 }
 
@@ -252,6 +267,118 @@ function people() {
     </table></div>` : `<div class="empty">No one yet. Run jobsurfer linkedin-connect or linkedin-company-people.</div>`}`;
 }
 function bindPeople() { bind("cw", "cWho"); bind("cs", "cShow"); bind("cq", "cSearch", "input"); }
+
+// ---------- profile.json + Groq key ----------
+// P is the copy being edited: every input carries data-p (its path in P) and data-t (how to read it back).
+let P = null, pMsg = "";
+const clone = o => JSON.parse(JSON.stringify(o));
+const getp = (o, path) => path.split(".").reduce((x, k) => x == null ? x : x[k], o);
+const setp = (o, path, v) => { const ks = path.split("."); const last = ks.pop(); ks.reduce((x, k) => x[k] ??= {}, o)[last] = v; };
+const READ = {
+  text: el => el.value.trim(), num: el => +el.value || 0, bool: el => el.checked,
+  comma: el => el.value.split(",").map(x => x.trim()).filter(Boolean),
+  lines: el => el.value.split("\n").map(x => x.trim()).filter(Boolean),
+  langs: el => Object.fromEntries(el.value.split(",").map(x => x.split(":").map(y => y.trim())).filter(([k, v]) => k && v)),
+};
+const SHOW = {comma: v => (v || []).join(", "), lines: v => (v || []).join("\n"),
+              langs: v => Object.entries(v || {}).map(([k, l]) => `${k}: ${l}`).join(", ")};
+function fld(path, label, t = "text", extra = {}) {
+  const v = getp(P, path) ?? extra.def, a = `data-p="${path}" data-t="${t}"`, cls = `f${extra.wide ? " wide" : ""}`;
+  const hint = extra.hint ? `<span>${esc(extra.hint)}</span>` : "";
+  if (t === "bool") return `<label class="f check"><input type="checkbox" ${a} ${v ? "checked" : ""}>${esc(label)}</label>`;
+  if (extra.options) return `<label class="${cls}">${esc(label)}<select ${a}>${extra.options.map(o => opt(o, o, v ?? "")).join("")}</select>${hint}</label>`;
+  if (t === "lines" || extra.area) return `<label class="${cls}">${esc(label)}<textarea ${a} rows="${extra.rows || 3}">${esc(SHOW[t] ? SHOW[t](v) : v)}</textarea>${hint}</label>`;
+  return `<label class="${cls}">${esc(label)}<input ${t === "num" ? 'type="number" step="any"' : ""} ${a} value="${esc(SHOW[t] ? SHOW[t](v) : v ?? "")}">${hint}</label>`;
+}
+function collect() { document.querySelectorAll("[data-p]").forEach(el => setp(P, el.dataset.p, READ[el.dataset.t](el))); }
+
+function profileTab() {
+  const key = `<h2>Groq API key</h2><div class="card">
+      <div class="muted small">${D.key ? `Saved key: <b>${esc(D.key)}</b>` : `<span class="err">No key saved: the bots can't ask the AI.</span>`}
+        · get a free one at ${link("https://console.groq.com/keys", "console.groq.com/keys")}</div>
+      <div class="row"><input type="password" id="gk" placeholder="Paste a new key (gsk_…)" autocomplete="off">
+        <button class="btn primary" id="gks">Check & save</button><span class="saved" id="gkm"></span></div></div>`;
+  if (!D.profile) return `<div class="empty">No profile yet. Run <code>jobsurfer profile</code> in a terminal to build one from your resume.</div>${key}`;
+  P ??= clone(D.profile);
+  const resumes = [...new Set([...D.pdfs, P.resume, ...P.tracks.map(t => t.resume)].filter(Boolean))];
+  const track = (t, i) => `<div class="card">
+      <div class="card-head">${fld(`tracks.${i}.on`, "Search for this", "bool", {def: true})}<span class="grow"></span>
+        <button class="btn ghost" data-del="tracks.${i}">Delete track</button></div>
+      <div class="grid">${fld(`tracks.${i}.name`, "Track name")}
+        ${fld(`tracks.${i}.fit`, "How well it fits you", "text", {options: ["core", "adjacent", "stretch"]})}
+        ${fld(`tracks.${i}.resume`, "Resume to send", "text", {options: resumes})}
+        ${fld(`tracks.${i}.search_queries`, `Job searches, one per line (${(t.search_queries || []).length})`, "lines", {wide: true, rows: 6})}
+        ${fld(`tracks.${i}.title_words`, "Words a job title must contain (one of them), comma-separated", "comma", {wide: true, area: true, rows: 2})}
+        ${fld(`tracks.${i}.post_terms`, "Post search terms (for the hiring-posts bot), one per line", "lines", {wide: true})}</div></div>`;
+  const area = (a, i) => `<div class="card">
+      <div class="card-head">${fld(`areas.${i}.remote`, "Remote jobs", "bool")}<span class="grow"></span>
+        <button class="btn ghost" data-del="areas.${i}">Delete area</button></div>
+      <div class="grid">${fld(`areas.${i}.name`, "Name")}
+        ${fld(`areas.${i}.linkedin_geo`, "LinkedIn location id", "text", {hint: "the geoId=… number in a LinkedIn job search URL"})}
+        ${fld(`areas.${i}.naukri`, "Naukri location (India only)")}
+        ${a.remote ? "" : fld(`areas.${i}.places`, "Place names that count as this area, comma-separated", "comma", {wide: true, area: true, rows: 2})}</div></div>`;
+  return `<p class="muted small">This is your profile.json: what the bots search for and how they fill in forms. Changes apply to running bots too.</p>
+    <h2>About you</h2><div class="card"><div class="grid">
+      ${fld("name", "Name")}${fld("location.city", "City")}${fld("location.country", "Country")}
+      ${fld("experience_years", "Years of experience", "num")}${fld("notice_days", "Notice period (days)", "num")}
+      ${fld("salary.currency", "Salary currency")}${fld("salary.current", "Current yearly salary", "num")}${fld("salary.expected", "Expected yearly salary", "num")}
+      ${fld("job_types", "Job types, comma-separated", "comma", {hint: "full-time, part-time, internship, contract, freelance"})}
+      ${fld("languages", "Languages", "langs", {hint: "e.g. English: fluent, Hindi: native (native / fluent / basic)"})}
+      ${fld("resume", "Main resume", "text", {options: resumes})}
+      ${fld("work_authorized", "Allowed to work in my country", "bool")}${fld("needs_sponsorship", "Need visa sponsorship", "bool")}
+      ${fld("summary", "Summary", "text", {wide: true, area: true, rows: 2})}
+      ${fld("notes", "Anything forms should know (the AI reads this)", "text", {wide: true, area: true, rows: 2})}</div></div>
+    <h2>Job tracks <span class="muted small">(${P.tracks.filter(t => t.on !== false).length} of ${P.tracks.length} on)</span></h2>
+    ${P.tracks.map(track).join("")}<button class="btn" data-add="tracks">+ Add a track</button>
+    <h2>Title filter</h2><div class="card"><div class="grid">
+      ${fld("title_exclude", "Skip jobs whose title has any of these words, comma-separated", "comma", {wide: true, area: true})}
+      ${fld("title_allow", "…unless the title has one of these phrases, comma-separated", "comma", {wide: true, area: true, rows: 2})}
+      ${fld("skill_post_terms", "Skill and tool terms for post searches, one per line", "lines", {wide: true})}</div></div>
+    <h2>Where to search</h2>${(P.areas || []).map(area).join("")}<button class="btn" data-add="areas">+ Add an area</button>
+    <div class="savebar"><button class="btn primary" id="psave">Save profile</button>
+      <button class="btn" id="pundo">Discard changes</button><span id="pmsg">${pMsg}</span></div>
+    ${key}`;
+}
+function bindProfile() {
+  const keyBtn = document.getElementById("gks");
+  keyBtn.onclick = async () => {
+    const m = document.getElementById("gkm"); m.className = "saved"; m.textContent = "Checking…";
+    const r = await (await fetch("/api/key", {method: "POST", headers: {"Content-Type": "application/json"},
+                                               body: JSON.stringify({key: document.getElementById("gk").value})})).json();
+    if (r.ok) { if (P) collect(); D.key = r.key; pMsg = ""; render(); document.getElementById("gkm").textContent = "Key works and is saved"; }
+    else { m.className = "err"; m.textContent = r.error; }
+  };
+  if (!D.profile) return;
+  document.querySelectorAll("[data-del]").forEach(b => b.onclick = () => {
+    const [list, i] = b.dataset.del.split(".");
+    if (!confirmInline(b)) return;
+    collect(); P[list].splice(+i, 1);
+    document.getElementById("main").innerHTML = "";  // or render() would read the deleted card back in
+    render();
+  });
+  document.querySelectorAll("[data-add]").forEach(b => b.onclick = () => {
+    collect();
+    if (b.dataset.add === "tracks") P.tracks.push({name: "New track", fit: "core", resume: P.resume, on: true, search_queries: [], title_words: [], post_terms: []});
+    else (P.areas ??= []).push({name: "New area", linkedin_geo: "", naukri: "", places: []});
+    render();
+  });
+  document.getElementById("pundo").onclick = () => { P = null; pMsg = ""; render(); };
+  document.getElementById("psave").onclick = async () => {
+    collect();
+    const r = await fetch("/api/profile", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({profile: P})});
+    const j = await r.json();
+    if (!j.ok) { pMsg = `<span class="err">Couldn't save: ${esc(j.error || r.status)}</span>`; return render(); }
+    D.profile = j.profile; P = clone(j.profile);
+    pMsg = `<span class="saved">Saved (the previous version is in profile.old.json).</span>` + (j.bad.length
+      ? ` <span class="err">These searches would find jobs the title filter then skips: ${esc(j.bad.join(", "))}. Add a word from each to the track's title words, or remove them.</span>` : "");
+    render();
+  };
+}
+function confirmInline(b) {  // first click arms the button, second click deletes (no browser dialogs)
+  if (b.dataset.armed) return true;
+  b.dataset.armed = 1; b.textContent = "Click again to delete"; setTimeout(() => { if (b.isConnected) { delete b.dataset.armed; b.textContent = b.dataset.del.startsWith("tracks") ? "Delete track" : "Delete area"; } }, 3000);
+  return false;
+}
 
 load();
 </script>
