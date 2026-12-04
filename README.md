@@ -36,7 +36,7 @@ curl -fsSL https://raw.githubusercontent.com/yatharth230703/Job_surfer/main/inst
 irm https://raw.githubusercontent.com/yatharth230703/Job_surfer/main/install.ps1 | iex
 ```
 
-The installer brings its own Python (via `uv`), installs the `jobsurfer` command, then starts setup. Run the same line again later to **update** to the latest version.
+The installer brings its own Python (via `uv`), installs the `jobsurfer` command, then starts setup. Run the same line again later to **update** to the latest version. An update keeps your Chrome copies, logins and profile, and only asks for setup details that are still missing.
 
 Working on the code itself? Reinstall from your checkout after every change, because `jobsurfer` runs an installed copy and not your folder:
 
@@ -57,13 +57,17 @@ jobsurfer init
 2. **Phone number** (for application forms) and **Groq API key** (free at [console.groq.com/keys](https://console.groq.com/keys)). Groq builds your search keywords, answers form questions, and ranks posts and people. Your resume's text and answers are sent to Groq.
 3. **Your job-search profile.** Put your resume PDF(s) in your jobsurfer folder (see [Your files](#7-your-files)) first. Then answer the questions (salary, notice period, locations, roles you want or want to avoid...). Groq turns your resume and the answers into `profile.json`, which opens in a text editor for you to check.
 
+Running `jobsurfer init` again later doesn't redo the Chrome step; it only asks for what's missing (e.g. a key you skipped). Use `jobsurfer init --again` to redo the Chrome copy and logins, or `jobsurfer login <site>` to fix a single site's login.
+
 Rebuild the profile any time (new resume, new direction):
 
 ```bash
 jobsurfer profile
 ```
 
-You can also edit `profile.json` by hand; bots re-read it whenever it changes. Set `"on": false` on a track to stop searching it.
+Your answers to the questions are saved in `intake.json`. If building the profile fails (e.g. Groq is busy), the next `jobsurfer profile` offers to reuse them, so you don't type them again.
+
+To change the profile afterwards, use the dashboard's **Profile & key** tab ([section 6](#6-the-dashboard)), or edit `profile.json` by hand. Bots re-read it whenever it changes. Set `"on": false` on a track to stop searching it.
 
 > If you use several resumes, give LinkedIn's saved resumes **the same file names** as the PDFs in your folder, so the bot can pick the right one per job.
 
@@ -264,7 +268,7 @@ Your file isn't copied anywhere; it's read fresh on each run. What's stored in `
 | `--rescan` | | look again at companies that ran out of matching people |
 | `--min-delay` / `--max-delay` | 20 / 120 | seconds between people |
 
-**Daily cap:** `linkedin-connect` and `linkedin-company-people` share one cap of **20 per day** (requests sent plus people followed, counted from the database). It holds however many runs you start. When it's reached, the bot stops and the rest waits for tomorrow's run. Both bots also stop if LinkedIn shows its weekly-limit message (~100 invitations a week).
+**Daily cap:** `linkedin-connect` and `linkedin-company-people` share one cap of **20 per day** (requests sent plus people followed, counted from the database). It holds however many runs you start. When it's reached mid-run, the bot stops and the rest waits for tomorrow; starting either bot once it's reached is refused straight away (no questions, no Chrome) with today's count. The count resets at midnight; `--daily-cap 30` raises it for that run. Both bots also stop if LinkedIn shows its weekly-limit message (~100 invitations a week).
 
 ---
 
@@ -324,6 +328,8 @@ Everything lives in your jobsurfer folder: `~/jobsurfer` by default, or the fold
 |---|---|
 | `*.pdf` | your resume(s); `resume.pdf` is the default one |
 | `profile.json` | your search keywords, title filters, locations and form facts (edit freely) |
+| `profile.old.json` | the previous profile, kept each time you save from the dashboard |
+| `intake.json` | your answers to the profile questions, reused by `jobsurfer profile` |
 | `.env` | phone, Groq key and Chrome profile name (private, never shared) |
 | `jobsurfer.db` | every result (SQLite); the dashboard reads it |
 | `linkedin/`, `naukri/`, `wellfound/` | each bot's own Chrome copy (`chrome_data`, holds your logins) and data |
@@ -343,7 +349,9 @@ Keep your company and people lists anywhere; pass their path with `--file`.
 | "Run `jobsurfer init` first" | setup hasn't been done on this computer |
 | A bot stopped early | `jobsurfer status` shows the last line; `jobsurfer logs <bot>` shows everything |
 | "weekly_limit" / "daily limit" in the log | LinkedIn's own cap. Wait a few days (invitations) or until tomorrow (Easy Apply). |
-| Lots of "groq ... 429" lines | A free model hit its per-minute or daily limit. The bots fall back to other models, or to simple rules, by themselves. |
+| Lots of "groq ... 429" lines | A free model hit its limit. The free tier allows about 1000 requests a day and 8000 tokens a minute per model. The bots wait out short limits and switch models by themselves. If every model is out for the day, AI steps fall back to simple rules (ranking, keywords), the question goes to the dashboard (forms), or posts are left unjudged (run `linkedin-posts --refilter` later). |
+| "The AI didn't return a usable profile" | check the Groq key (dashboard → **Profile & key**), then run `jobsurfer profile` again; it offers to reuse your answers |
+| Groq key wrong or expired | paste a new one in the dashboard's **Profile & key** tab; it's checked with Groq before it's saved |
 | A new command or option is missing | update: run the install line from [section 1](#1-install) again |
 | Logins vanished after a Chrome update | run `jobsurfer init --again`; it re-imports your logins without touching anything else |
 
@@ -353,7 +361,8 @@ Keep your company and people lists anywhere; pass their path with `--file`.
 
 ```bash
 # setup
-jobsurfer init                      # first time: profile copy, keys, job-search profile
+jobsurfer init                      # first time: profile copy, keys, job-search profile (later: only what's missing)
+jobsurfer init --again              # redo the Chrome copy and logins
 jobsurfer profile                   # rebuild the job-search profile from your resume
 
 # apply

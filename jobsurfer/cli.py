@@ -99,6 +99,7 @@ def start(bot, extra):
         die(f"{busy[0]} is already using the {site} browser. Wait for it, or `jobsurfer stop {busy[0]}`.")
     if "--help" in extra or "-h" in extra:
         os.execv(sys.executable, [sys.executable, "-m", module, *extra])
+    check_cap(bot, extra)
     extra = ask_args(bot, extra)
     LOGS.mkdir(parents=True, exist_ok=True)
     RUN.mkdir(parents=True, exist_ok=True)
@@ -117,6 +118,26 @@ def start(bot, extra):
           f"  watch progress:  jobsurfer logs {bot}\n"
           f"  results:         jobsurfer dashboard\n"
           f"  stop it:         jobsurfer stop {bot}")
+
+
+def check_cap(bot, extra):
+    """The connect bots share a daily cap: refuse up front instead of asking questions and opening Chrome for nothing."""
+    if bot not in ("linkedin-connect", "linkedin-company-people") or "--selftest" in extra:
+        return
+    import argparse
+    from jobsurfer.linkedin.send_request import DAILY_CAP, sent_today
+    ap = argparse.ArgumentParser(prog=f"jobsurfer {bot}", add_help=False)
+    ap.add_argument("--daily-cap", type=int, default=DAILY_CAP)
+    cap = ap.parse_known_args(extra)[0].daily_cap
+    try:
+        n = sent_today()
+    except Exception as e:  # unreadable database: let the bot run and report it
+        print(f"(couldn't check today's connection count: {e})")
+        return
+    if n >= cap:
+        die(f"Daily cap reached: {n} connection requests/follows sent today (linkedin-connect and linkedin-company-people "
+            f"share the cap of {cap}).\nRun it again tomorrow (the count resets at midnight), or raise the cap with "
+            f"--daily-cap {cap + 10}; LinkedIn may restrict accounts that send too many.")
 
 
 def ask_args(bot, extra):
