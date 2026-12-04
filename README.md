@@ -227,6 +227,7 @@ For each person it opens the profile, finds *their* Connect button (top card or 
 |---|---|---|
 | `--file PATH` | `profile_data/*.csv` | the list of profile URLs |
 | `--limit N` | 20 | max requests this run (LinkedIn allows ~100/week) |
+| `--daily-cap N` | 20 | max sent per day, shared with `linkedin-company-people` |
 | `--min-delay` / `--max-delay` | 20 / 120 | seconds between requests |
 
 #### `linkedin-company-people`: the right people at a list of companies
@@ -250,16 +251,20 @@ For each company:
 3. Groq reads the full card texts and ranks them against what you asked for. This catches people a keyword would miss, like a "Global Head of Talent" when you asked for HR. If Groq is unavailable, cards are ranked by word overlap instead.
 4. Working down the ranked list, the bot opens each profile and sends a connection request. If the person only offers **Follow**, it follows them. It stops once it has the number you asked for at that company.
 
-Run it again with the same file and the same "who" answer, and it carries on where it stopped: companies already done are skipped. A different "who" answer counts separately, so you can run *founders* and then *recruiters* over the same list. People any bot has already contacted are never contacted twice.
+Your file isn't copied anywhere; it's read fresh on each run. What's stored in `jobsurfer.db` is the outcome for each person and company. That record is how a rerun with the same file and the same "who" answer carries on where it stopped:
+- companies that already have their K people are skipped;
+- companies that ran out of matching people are marked done and skipped too (add `--rescan` to look at them again, e.g. a few months later). A different "who" answer counts separately, so you can run *founders* and then *recruiters* over the same list. People any bot has already contacted are never contacted twice.
 
 | Option | Default | Meaning |
 |---|---|---|
 | `--file PATH` | (asked) | companies CSV/JSON |
 | `--who "..."` | (asked) | who to connect with |
 | `--per-company N` | 3 | people per company, 1–10 |
+| `--daily-cap N` | 20 | max sent per day, shared with `linkedin-connect` |
+| `--rescan` | | look again at companies that ran out of matching people |
 | `--min-delay` / `--max-delay` | 20 / 120 | seconds between people |
 
-Requests from this bot count toward the same ~100/week LinkedIn limit as `linkedin-connect`. Both bots stop when LinkedIn shows the weekly-limit message.
+**Daily cap:** `linkedin-connect` and `linkedin-company-people` share one cap of **20 per day** (requests sent plus people followed, counted from the database). It holds however many runs you start. When it's reached, the bot stops and the rest waits for tomorrow's run. Both bots also stop if LinkedIn shows its weekly-limit message (~100 invitations a week).
 
 ---
 
@@ -362,8 +367,8 @@ jobsurfer linkedin-hiring-posts [--searches 10] [--scrolls 6] [--dry-run]
 jobsurfer linkedin-posts --prompt "..." [--searches 10] [--within week] [--regen] [--refilter] [--dry-run]
 
 # people
-jobsurfer linkedin-connect        [--file people.csv|.json] [--limit 20] [--dry-run]
-jobsurfer linkedin-company-people [--file companies.csv|.json] [--who "CTO / founder"] [--per-company 3] [--dry-run]
+jobsurfer linkedin-connect        [--file people.csv|.json] [--limit 20] [--daily-cap 20] [--dry-run]
+jobsurfer linkedin-company-people [--file companies.csv|.json] [--who "CTO / founder"] [--per-company 3] [--daily-cap 20] [--rescan] [--dry-run]
 
 # manage
 jobsurfer status | logs <bot> | stop <bot|all> | wait [bot] | login <site> | dashboard

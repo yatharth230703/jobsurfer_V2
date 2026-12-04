@@ -100,11 +100,12 @@ def follow(page, name, dry_run):
     return "followed" if sr.first_visible(page, done) else "follow_unverified"
 
 
-def log(company, who, c, rank_no, status):
+def log(company, who, c, rank_no, status, people=True):
     db.insert("company_people", {"company": company, "who": who, "url": c["url"], "name": c["name"], "card": c["text"],
                                  "rank": rank_no, "status": status, "time": db.now()},
               "ON CONFLICT (company, who, url) DO UPDATE SET status = excluded.status, time = excluded.time")
-    sr.log(c["url"], c["name"], status)
+    if people:
+        sr.log(c["url"], c["name"], status)
 
 
 def main():
@@ -112,6 +113,8 @@ def main():
     ap.add_argument("--file", required=False, help="CSV or JSON with LinkedIn company URLs (any column / shape)")
     ap.add_argument("--who", help='who to connect with, e.g. "CTO / CEO / founder" or "recruiter / HR"')
     ap.add_argument("--per-company", type=int, default=3, help="people per company, 1-10")
+    ap.add_argument("--daily-cap", type=int, default=sr.DAILY_CAP, help="max sent per day, shared with linkedin-connect")
+    ap.add_argument("--rescan", action="store_true", help="look again at companies that ran out of matching people")
     ap.add_argument("--profile", default=PROFILE)
     ap.add_argument("--min-delay", type=float, default=20)
     ap.add_argument("--max-delay", type=float, default=120)
@@ -127,12 +130,16 @@ def main():
     who, k = args.who.strip(), args.per_company
 
     companies = sr.read_urls(args.file, "company")
-    sent = {}
+    sent, exhausted = {}, set()
     for r in db.rows("SELECT company, status FROM company_people WHERE who = ?", who):
         sent[r["company"]] = sent.get(r["company"], 0) + (r["status"] in DONE)
-    todo = [c for c in companies if sent.get(c, 0) < k]
-    print(f"{len(companies)} companies in the file, {len(todo)} still need people")
-    if not todo:
+        if r["status"] == "exhausted" and not args.rescan:
+            exhausted.add(r["company"])
+    todo = [c for c in companies if sent.get(c, 0) < k and c not in exhausted]
+    left = args.daily_cap - sr.sent_today()
+    print(f"{len(companies)} companies in the file: {len(companies) - len(todo)} done "
+          f"({len(exhausted)} had too few matches), {len(todo)} to go; {max(left, 0)} of today's {args.daily_cap} left")
+    if not todo or left <= 0:
         return
     kws = keywords_for(who)
     print(f"searching for: {', '.join(kws)}")
@@ -165,6 +172,10 @@ def main():
             for r, i in enumerate(order, 1):
                 if need <= 0:
                     break
+                if left <= 0:
+                    print(f"   daily cap reached ({args.daily_cap}); the rest waits for tomorrow")
+                    stop = True
+                    break
                 c = cards[i]
                 try:
                     page.goto(c["url"], wait_until="domcontentloaded")
@@ -193,6 +204,7 @@ def main():
                 if not args.dry_run:
                     log(company, who, c, r, status)
                 need -= status in DONE
+                left -= status in sr.REACHED or status.startswith("dry_run")
                 actions += 1
                 if actions == next_break:
                     secs = random.uniform(180, 480)
@@ -203,8 +215,10 @@ def main():
                     sr.idle_wait(page, args.min_delay, args.max_delay)
             if stop:
                 break
-            if need > 0:
+            if need > 0:  # every candidate tried: don't scan this company again for this "who" (--rescan does)
                 print(f"   only found {k - need} of {k} for this company")
+                if not args.dry_run:
+                    log(company, who, {"url": "", "name": "", "text": ""}, 0, "exhausted", people=False)
         ctx.close()
 
 

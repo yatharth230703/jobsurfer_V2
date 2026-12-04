@@ -23,6 +23,8 @@ LOCAL_DATA = HERE / "chrome_data"
 CHROME_DIR = Path.home() / "Library/Application Support/Google/Chrome"
 INVITE = re.compile(r"^Invite .+ to connect$")
 RETRY_STATUSES = ("timeout", "error", "connect_failed")
+REACHED = ("sent", "sent_unverified", "followed", "follow_unverified")  # count toward the daily cap
+DAILY_CAP = 20
 SESSION_ERRORS = ("err_too_many_redirects", "err_tunnel_connection_failed",
                   "err_proxy_connection_failed", "err_connection_reset", "err_internet_disconnected")
 
@@ -57,6 +59,13 @@ def load_urls(file=None):
 def load_done():
     # timeouts/errors/failed clicks are retried next run
     return {r["url"] for r in db.rows("SELECT url, status FROM connections") if not r["status"].startswith(RETRY_STATUSES)}
+
+
+def sent_today():
+    """Requests sent + people followed today, by any bot (shared daily cap)."""
+    marks = ", ".join("?" * len(REACHED))
+    return db.rows(f"SELECT COUNT(*) AS n FROM connections WHERE time >= ? AND status IN ({marks})",
+                   time.strftime("%Y-%m-%d"), *REACHED)[0]["n"]
 
 
 def log(url, name, status):
@@ -395,6 +404,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--profile", default=PROFILE, help='Chrome profile folder, e.g. "Profile 26"')
     ap.add_argument("--limit", type=int, default=20, help="max requests this run (LinkedIn caps ~100/week)")
+    ap.add_argument("--daily-cap", type=int, default=DAILY_CAP, help="max sent per day, shared with linkedin-company-people")
     ap.add_argument("--file", help="CSV or JSON of profile URLs (default: every CSV in profile_data/)")
     ap.add_argument("--min-delay", type=float, default=20)
     ap.add_argument("--max-delay", type=float, default=120)
@@ -407,7 +417,11 @@ def main():
     done = load_done()
     todo = [(u, n) for u, n in load_urls(args.file).items() if u not in done]
     random.shuffle(todo)  # don't walk the CSVs in order
-    todo = todo[: args.limit]
+    left = args.daily_cap - sent_today()
+    if left <= 0:
+        print(f"Daily cap reached ({args.daily_cap} sent today). Run again tomorrow, or raise --daily-cap.")
+        return
+    todo = todo[: min(args.limit, left)]
     next_break = random.randint(4, 8)
     print(f"{len(todo)} profiles to process")
     prepare_profile(args.profile)
