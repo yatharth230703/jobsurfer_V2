@@ -27,13 +27,13 @@ You need Google Chrome, logged in to the sites you want to use (LinkedIn, Naukri
 **Mac** (paste into Terminal):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/yatharth230703/Job_surfer/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/yatharth230703/jobsurfer_V2/main/install.sh | sh
 ```
 
 **Windows** (paste into PowerShell):
 
 ```powershell
-irm https://raw.githubusercontent.com/yatharth230703/Job_surfer/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/yatharth230703/jobsurfer_V2/main/install.ps1 | iex
 ```
 
 The installer brings its own Python (via `uv`), installs the `jobsurfer` command, then starts setup. Run the same line again later to **update** to the latest version. An update keeps your Chrome copies, logins and profile, and only asks for setup details that are still missing.
