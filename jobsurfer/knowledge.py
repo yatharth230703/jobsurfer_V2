@@ -24,13 +24,39 @@ ITEMS = {
 }
 PROMPT = """The text below is part of a candidate's resume or LinkedIn profile. Copy what it states into this JSON shape:
 {shape}
-Rules: report only what this text states. Use null (or an empty list) for anything it doesn't say. Never infer or invent
-skills, dates, employers or numbers. Text:
+Rules:
+- Report only what this text states. Use null (or an empty list) for anything it doesn't say. Never infer or invent
+  skills, dates, employers or numbers.
+- skills: one entry for EVERY individual language, framework, library, tool or technique named anywhere. For a line such as
+  "Languages: Python, Java" list Python and Java, never the heading.
+- work: every job, internship, research or leadership position under any heading, with its dates; its skills are the tools
+  its own text names.
+- Publications, awards and positions of responsibility go in achievements.
+- links: full web addresses only.
+Text:
 {text}"""
 
 
 def sources():
     return sorted(HOME.glob("*.pdf")) + sorted((HOME / "knowledge").glob("*.pdf"))
+
+
+def tidy(text, links):
+    """One space between words, no blank lines (fewer tokens), then the web addresses behind the file's links."""
+    text = "\n".join(line for line in (" ".join(l.split()) for l in text.splitlines()) if line)
+    urls = list(dict.fromkeys(u for u in links if u))
+    return text + ("\nLinks in this file: " + " ".join(urls) if text and urls else "")
+
+
+def document_text(pdf):
+    """The PDF's text and links. Resumes are read by layout, so a date stays on the line of the job it belongs to."""
+    # ponytail: files in knowledge/ (LinkedIn's two-column export) are read in stream order, as layout would interleave
+    # the columns; a two-column resume has that problem too -> detect columns if one shows up
+    from pypdf import PdfReader
+    reader = PdfReader(pdf)
+    mode = {} if pdf.parent.name == "knowledge" else {"extraction_mode": "layout"}
+    links = [a.get_object().get("/A", {}).get("/URI") for page in reader.pages for a in page.get("/Annots") or []]
+    return tidy("\n".join(page.extract_text(**mode) or "" for page in reader.pages), links)
 
 
 def chunks(text, size=9000):
@@ -78,11 +104,14 @@ def merge(record, part):
     if not isinstance(part, dict):
         return out
     _fill(out, part, {k: v for k, v in EMPTY.items() if k not in ITEMS})
+    out["links"] = [u for u in out["links"] if "." in u and " " not in u]  # "LinkedIn" is a link's label, not a link
     for name, (keys, shape) in ITEMS.items():
         def ident(item):
             return tuple(str(item.get(k) or "").strip().lower() for k in keys)
         index = {ident(i): i for i in out[name]}
         for item in part.get(name) if isinstance(part.get(name), list) else []:
+            if name == "skills" and isinstance(item, str):
+                item = {"name": item}
             if not isinstance(item, dict) or not any(ident(item)):
                 continue
             target = index.get(ident(item))
@@ -125,7 +154,7 @@ def build():
     texts = []
     for pdf in sources():
         try:
-            text = answers.pdf_text(pdf)
+            text = document_text(pdf)
         except Exception as e:
             raise SystemExit(f"Couldn't read {pdf.name}: {e}")
         if text.strip():
@@ -194,7 +223,13 @@ def selftest():
     assert len(b["skills"]) == 1 and b["skills"][0]["evidence"] == ["job", "project"]
     assert len(b["work"]) == 1 and b["work"][0]["end"] == "2026" and b["work"][0]["skills"] == ["SQL", "Kafka"]
     assert EMPTY == before and a["work"][0]["end"] is None  # merge never mutates its inputs
-    assert merge(a, None) == a and merge(a, {"skills": ["Go"], "work": "x", "unknown": 1}) == a
+    assert merge(a, None) == a and merge(a, {"skills": [3, ["Go"]], "work": "x", "unknown": 1}) == a
+    assert [s["name"] for s in merge(a, {"skills": ["Go", "python"]})["skills"]] == ["Python", "Go"]  # plain strings count
+    got = merge(EMPTY, {"links": ["LinkedIn", "Link", "https://x.dev/me", "github.com/me"]})["links"]
+    assert got == ["https://x.dev/me", "github.com/me"]  # a link's label is not a link
+    assert tidy("A\t\tB    (2025)  \n\n\n\tC", ["https://a.b", "https://a.b", None]) == "A B (2025)\nC\nLinks in this file: https://a.b"
+    assert tidy("  ", []) == ""
+    assert all(w in PROMPT for w in ("never the heading", "research", "Publications"))
     n = merge(a, {"work": [{"title": "QA", "skills": "SQL", "start": 2024}], "links": [None, True],
                   "education": [{"degree": "B.Tech", "grade": 8.5}]})
     assert valid(n) and n["work"][1]["start"] == "2024" and n["education"][0]["grade"] == "8.5" and n["links"] == []
@@ -203,8 +238,8 @@ def selftest():
     assert skill_key("Node.js") == skill_key("nodejs") and skill_key("C++") != skill_key("C")
 
     g = globals()
-    saved = {k: g[k] for k in ("PATH", "sources")}
-    real_pdf, real_ai = answers.pdf_text, answers.ai_json
+    saved = {k: g[k] for k in ("PATH", "sources", "document_text")}
+    real_ai = answers.ai_json
     tmp, calls, replies = Path(tempfile.mkdtemp()), [], []
     try:
         g["PATH"], g["sources"] = tmp / "candidate.json", lambda: [tmp / "resume.pdf"]
@@ -218,9 +253,9 @@ def selftest():
             return False
 
         save(a)
-        answers.pdf_text = lambda pdf: ""  # image-only PDF
+        g["document_text"] = lambda pdf: ""  # image-only PDF
         assert fails() and not calls and read() == a
-        answers.pdf_text = lambda pdf: ("line of resume\n" * 900)  # two chunks
+        g["document_text"] = lambda pdf: ("line of resume\n" * 900)  # two chunks
         replies[:] = [{"summary": "s"}, None]
         assert fails() and len(calls) == 2 and read() == a
         replies[:] = [{}, {}]  # nothing found: keep the old record
@@ -252,7 +287,7 @@ def selftest():
         assert read() is None and skills() == set()
     finally:
         g.update(saved)
-        answers.pdf_text, answers.ai_json = real_pdf, real_ai
+        answers.ai_json = real_ai
     print("knowledge selftest ok")
 
 
