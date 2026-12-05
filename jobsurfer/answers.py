@@ -65,7 +65,7 @@ def record_rule(q, kind, opts, value):
     """List a rule's answer with the questions (recomputed on every use), never over one the user typed."""
     bank_record(q, kind, opts, answer=value, source="rule")
     db.run("UPDATE questions SET answer = ?, answered_by = 'rule' WHERE key = ? AND "
-           "(TRIM(COALESCE(answer, '')) = '' OR answered_by IN ('rule', 'AI'))", value, norm_q(q))
+           "(TRIM(COALESCE(answer, '')) = '' OR answered_by IN ('rule', 'AI', 'AI (per job)'))", value, norm_q(q))
 
 
 # ---------------- question bank ----------------
@@ -73,7 +73,8 @@ def bank_answer(q, opts=()):
     """The user's answer for q, matched to one of opts when the field has options."""
     r = db.rows("SELECT answer, answered_by FROM questions WHERE key = ? AND TRIM(COALESCE(answer, '')) != ''", norm_q(q))
     # rule answers are worked out again each time; AI years answers may follow the older "1 or 0" rule
-    if not r or r[0]["answered_by"] == "rule" or (r[0]["answered_by"] == "AI" and is_years(q)):
+    # AI answers written for one job are only listed, so the user can turn them into their own
+    if not r or r[0]["answered_by"] in ("rule", "AI (per job)") or (r[0]["answered_by"] == "AI" and is_years(q)):
         return None
     a = r[0]["answer"].strip()
     if not opts:
@@ -195,7 +196,7 @@ def facts():
 
 
 def ai_answer(q, kind, opts, job):
-    """Ask the AI once; generic answers go into the bank (reused without AI), job-specific ones only to ai_answers.
+    """Ask the AI once; the answer is listed with the questions. Generic ones are reused without AI, job-specific ones not.
     No answer -> None, with the AI's reason left in job["why"] for bank_unknown."""
     why = job.setdefault("why", {})
     choices = [o for o in opts if o and not re.match(r"select( an)? option", o, re.I)]
@@ -223,11 +224,14 @@ def ai_answer(q, kind, opts, job):
         why[norm_q(q)] = "Asks about a certification or licence: confirm it yourself."
         return None  # second check: never claim a credential, even if the model does
     print(f"     [ai{' per-job' if reply.get('job_specific') else ''}] {q[:60]!r} -> {a[:70]!r}")
-    if reply.get("job_specific") or is_years(q):  # logged for review, not reused
+    # every AI answer is listed with the questions (the latest one, never over the user's own) for the user to change
+    source = "AI (per job)" if reply.get("job_specific") and not is_years(q) else "AI"
+    bank_record(q, kind, opts, job.get("site", ""), job.get("url", ""), answer=a, source=source)
+    db.run("UPDATE questions SET answer = ?, answered_by = ? WHERE key = ? AND answered_by IN ('AI', 'AI (per job)')",
+           a, source, norm_q(q))
+    if reply.get("job_specific"):  # and logged per job
         db.insert("ai_answers", {"time": db.now(), "site": job.get("site", ""), "job": f"{job.get('title', '')} @ {job.get('company', '')}",
                                  "question": q, "answer": a, "job_url": job.get("url", "")})
-    else:
-        bank_record(q, kind, opts, job.get("site", ""), job.get("url", ""), answer=a, source="AI")
     return a
 
 
@@ -430,7 +434,22 @@ def selftest():
             q = "Years of experience in AutoCAD"
             assert ai_answer(q, "text", (), {"title": "x"}) == "0"
             assert "Node.js" in calls[0][0] and not calls[0][1]  # the record, not the resume
-            assert '"2"' in calls[0][0] and not db.rows("SELECT 1 FROM questions WHERE key = ?", norm_q(q))  # not reused
+            assert '"2"' in calls[0][0] and row(q) == {"answer": "0", "answered_by": "AI"}  # listed, so the user can change it
+            assert answer(q, "text") is None  # a years answer from the AI is still not reused
+
+            reply = {"answer": "I like Acme", "job_specific": True}
+            g["ai_json"] = lambda prompt, pdfs=(), **k: reply
+            why = "Why this company?"
+            ai_answer(why, "textarea", (), {"title": "x"})
+            assert row(why) == {"answer": "I like Acme", "answered_by": "AI (per job)"} and answer(why, "textarea") is None
+            reply["answer"] = "I like Globex"
+            ai_answer(why, "textarea", (), {"title": "y"})
+            assert row(why)["answer"] == "I like Globex"  # shows the latest one
+            db.run("UPDATE questions SET answer = 'my own', answered_by = 'you' WHERE key = ?", norm_q(why))
+            assert answer(why, "textarea") == "my own"  # edited by the user: used everywhere
+            ai_answer(why, "textarea", (), {"title": "z"})
+            assert row(why) == {"answer": "my own", "answered_by": "you"}
+            g["ai_json"] = lambda prompt, pdfs=(), **k: (calls.append((prompt, pdfs)), {"answer": "0", "job_specific": False})[1]
             knowledge.PATH.unlink()
             ai_answer("Why us?", "textarea", (), {"title": "x"})
             assert calls[1][1].name == "resume.pdf"  # no record yet: the resume as before

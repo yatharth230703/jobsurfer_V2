@@ -321,7 +321,7 @@ Opens a page on your own computer (nothing is put online). Ctrl+C in the termina
 
 | Tab | What's there |
 |---|---|
-| **Questions** | form questions the bots couldn't answer. Type the answer and Save; every bot uses it from then on. Groq's reason for not answering is shown. |
+| **Questions** | form questions the bots couldn't answer. Type the answer and Save; every bot uses it from then on. Groq's reason for not answering is shown. Tick **also show answered** to check or change the AI's answers: ones marked *AI (per job)* are rewritten for each job until you save your own. |
 | **Posts** | hiring posts and `linkedin-posts` results, filterable by prompt, age, verdict and text |
 | **Applied** | every application on every site, with status and the search that found it |
 | **Apply on company site** | matching LinkedIn jobs without Easy Apply. Open one, apply on the company site, tick it off. |
