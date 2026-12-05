@@ -5,6 +5,8 @@ Groq with the candidate record (the resume until one is built) + profile. When t
 (dashboard -> Questions) and every bot uses their answer from then on.
 """
 import functools
+import random
+import urllib.error
 import json
 import re
 import time
@@ -116,39 +118,117 @@ def pdf_text(pdf):
 
 
 def ai_json(prompt, pdfs=(), models=MODELS, timeout=60):
-    """Groq with each PDF's text (labelled with its file name) before the prompt; the parsed JSON reply, or None."""
+    """Generate JSON with bounded retries, backoff and model fallback."""
     key = env("GROQ_API_KEY")
     if not key:
         return None
+
     pdfs = [pdfs] if hasattr(pdfs, "read_bytes") else pdfs
-    files = "".join(f"=== File: {pdf.name} ===\n{pdf_text(pdf)}\n\n" for pdf in pdfs)
-    for attempt in range(3):
+    files = "".join(
+        f"=== File: {pdf.name} ===\n{pdf_text(pdf)}\n\n"
+        for pdf in pdfs
+    )
+
+    models = tuple(models)
+    disabled = set()
+    max_attempts = 6
+    base_delay = 2
+    max_delay = 120
+
+    for attempt in range(max_attempts):
         for model in models:
-            if time.time() < _cooldown.get(model, 0):
+            if model in disabled or time.time() < _cooldown.get(model, 0):
                 continue
-            # low reasoning: at the default (medium) gpt-oss spends the free per-minute token budget thinking and
-            # returns nothing; Groq's strict JSON mode then fails with 400 json_validate_failed, so the reply is parsed here
-            body = {"model": model, "reasoning_effort": "low",
-                    "messages": [{"role": "system", "content": "Reply with one JSON object and nothing else."},
-                                 {"role": "user", "content": files + prompt}]}
-            req = urllib.request.Request("https://api.groq.com/openai/v1/chat/completions", data=json.dumps(body).encode(),
-                                         headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}",
-                                                  "User-Agent": "jobsurfer"})  # Groq's CDN blocks Python's default agent
+
+            body = {
+                "model": model,
+                "reasoning_effort": "low",
+                "messages": [
+                    {"role": "system",
+                     "content": "Reply with one valid JSON object and nothing else."},
+                    {"role": "user", "content": files + prompt}
+                ]
+            }
+
+            req = urllib.request.Request(
+                "https://api.groq.com/openai/v1/chat/completions",
+                data=json.dumps(body).encode(),
+                headers={
+                    "Content-Type": "application/json",
+                    "Authorization": f"Bearer {key}",
+                    "User-Agent": "jobsurfer"
+                }
+            )
+
             try:
                 with urllib.request.urlopen(req, timeout=timeout) as r:
-                    text = json.load(r)["choices"][0]["message"]["content"].strip()
+                    response = json.load(r)
+
+                choice = response["choices"][0]
+                text = (choice["message"].get("content") or "").strip()
+
+                if choice.get("finish_reason") == "length":
+                    raise ValueError("Response truncated")
+
                 try:
-                    return json.loads(text)
-                except ValueError:  # wrapped in ```json fences or a sentence
-                    return json.loads(text[text.find("{"):text.rfind("}") + 1])
-            except Exception as e:
-                if getattr(e, "code", None) == 429:
-                    _cooldown[model] = time.time() + float(e.headers.get("retry-after") or 60)
-                print(f"     groq {model} failed: {str(e)[:80]}")
-        wait = min(max(_cooldown.get(m, 0) - time.time(), 0) for m in models) or 15  # a model not on a 429 -> 15 s
-        if wait > 120:  # every model is out for the day (or longer than a short pause)
+                    result = json.loads(text)
+                except ValueError:
+                    result = json.loads(
+                        text[text.find("{"):text.rfind("}") + 1]
+                    )
+
+                if not isinstance(result, dict):
+                    raise ValueError("Expected a JSON object")
+
+                return result
+
+            except urllib.error.HTTPError as e:
+                if e.code in (401, 403):
+                    print(f"     Groq authentication failed: HTTP {e.code}")
+                    return None
+
+                if e.code == 429:
+                    try:
+                        delay = float(e.headers.get("Retry-After") or 60)
+                    except (ValueError, TypeError):
+                        delay = 60
+
+                    _cooldown[model] = time.time() + max(1, delay)
+
+                elif e.code not in (408, 409, 425) and not 500 <= e.code < 600:
+                    disabled.add(model)
+
+                print(f"     [Attempt {attempt + 1}/{max_attempts}] "
+                      f"{model}: HTTP {e.code}")
+
+            except (ValueError, KeyError, IndexError, TypeError,
+                    urllib.error.URLError, TimeoutError, OSError) as e:
+                print(f"     [Attempt {attempt + 1}/{max_attempts}] "
+                      f"{model}: {e}")
+
+        remaining = [m for m in models if m not in disabled]
+
+        if not remaining or attempt == max_attempts - 1:
+            break
+
+        backoff = min(max_delay, base_delay * (2 ** attempt))
+        jitter = random.uniform(0, backoff * 0.25)
+
+        cooldown = min(
+            max(0, _cooldown.get(m, 0) - time.time())
+            for m in remaining
+        )
+
+        delay = max(backoff + jitter, cooldown)
+
+        if delay > max_delay:
+            print("     Groq cooldown exceeds retry limit.")
             return None
-        time.sleep(wait)
+
+        print(f"     Retrying in {delay:.1f}s...")
+        time.sleep(delay)
+
+    print("     Groq retry attempts exhausted.")
     return None
 
 
