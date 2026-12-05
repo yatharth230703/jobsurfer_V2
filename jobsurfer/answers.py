@@ -1,7 +1,7 @@
 """Answers to application-form questions, shared by every apply bot.
 
 Order: the user's own answer (questions table, filled in on the dashboard) -> fixed rules from profile.json ->
-Groq with the resume + profile. When the AI can't answer it says why; the question is then saved for the user
+Groq with the candidate record (the resume until one is built) + profile. When the AI can't answer it says why; the question is then saved for the user
 (dashboard -> Questions) and every bot uses their answer from then on.
 """
 import functools
@@ -10,7 +10,7 @@ import re
 import time
 import urllib.request
 
-from jobsurfer import HOME, db, env, profile
+from jobsurfer import HOME, db, env, knowledge, profile
 
 PHONE = env("PHONE")  # no phone set -> phone questions count as unknown and go to the user
 # Groq's free tier (Dec 2026): each model allows 1000 requests/day and 8000 tokens/min (input + output). A 429 is
@@ -32,11 +32,39 @@ def norm_q(q):
     return " ".join(re.sub(r"[^a-z0-9]+", " ", q.lower()).split())
 
 
+# ---------------- years of experience ----------------
+NOT_A_SKILL = {"of", "total", "work", "working", "relevant", "professional", "overall", "industry", "prior", "years", "full",
+               "time", "hands", "on", "in"}
+
+
+def is_years(q):
+    return bool(re.search(r"how many years|\byears?\b.*experience|experience.*\byears?\b", q, re.I | re.S))
+
+
+def skill_phrases(q):
+    """The skills a years-of-experience question names; empty when it asks for total experience."""
+    ql = re.sub(r"\([^)]*\)", " ", q.lower()).strip(" \t\n*?:.")
+    m = (re.search(r"experience\s+(?:do you have\s+)?(?:in|with|using|of|on)\s+(.+)$", ql)
+         or re.search(r"\byears?\s+(?:of\s+)?(.+?)\s+experience", ql))
+    if not m:
+        return []
+    parts = (p.strip(" *?:.") for p in re.split(r",|&|\band\b", m[1]))
+    return [p for p in parts if p and not set(re.findall(r"[a-z]+", p)) <= NOT_A_SKILL]
+
+
+def record_rule(q, kind, opts, value):
+    """List a rule's answer with the questions (recomputed on every use), never over one the user typed."""
+    bank_record(q, kind, opts, answer=value, source="rule")
+    db.run("UPDATE questions SET answer = ?, answered_by = 'rule' WHERE key = ? AND "
+           "(TRIM(COALESCE(answer, '')) = '' OR answered_by IN ('rule', 'AI'))", value, norm_q(q))
+
+
 # ---------------- question bank ----------------
 def bank_answer(q, opts=()):
     """The user's answer for q, matched to one of opts when the field has options."""
-    r = db.rows("SELECT answer FROM questions WHERE key = ? AND TRIM(COALESCE(answer, '')) != ''", norm_q(q))
-    if not r:
+    r = db.rows("SELECT answer, answered_by FROM questions WHERE key = ? AND TRIM(COALESCE(answer, '')) != ''", norm_q(q))
+    # rule answers are worked out again each time; AI years answers may follow the older "1 or 0" rule
+    if not r or r[0]["answered_by"] == "rule" or (r[0]["answered_by"] == "AI" and is_years(q)):
         return None
     a = r[0]["answer"].strip()
     if not opts:
@@ -114,7 +142,8 @@ def ai_json(prompt, pdfs=(), models=MODELS, timeout=60):
     return None
 
 
-AI_PROMPT = """You are filling in a job application form for the candidate whose resume is above.
+AI_PROMPT = """You are filling in a job application form for the candidate described below.
+{record}
 Candidate's own answers about themselves (trust these over anything you infer):
 {facts}
 
@@ -127,12 +156,12 @@ Field type: {kind}
 {opts}
 Rules:
 - Facts (degrees, certifications, licences, tools, skills, employers, sales or revenue numbers, years of experience in a
-  specific skill) come ONLY from the resume and the answers above. If neither shows it, answer honestly negative ("No",
-  "0", or the lowest option). Never invent experience, credentials or numbers. Years in a specific skill: "1" if the
-  resume shows internship or project work in it, else "0".
+  specific skill) come ONLY from the candidate record and the answers above. If neither shows it, answer honestly negative ("No",
+  "0", or the lowest option). Never invent experience, credentials or numbers. Years in a specific skill: "{years}" if
+  the record shows that skill (synonyms count), else "0".
 - The job description describes the employer, never the candidate. Questions about what the candidate sells, their
   clients, revenue, targets, deals or accounts managed get "None", "0", the lowest option or a "not applicable / skip"
-  option unless the resume shows such work. Never copy such facts from the job description.
+  option unless the record shows such work. Never copy such facts from the job description.
 - You may infer obvious facts (e.g. the state from the city, a salary in another unit from the yearly figure).
 - Preferences and availability (relocation, shifts, travel, field work, working days, commute, joining date, work
   authorisation, job type): answer from the candidate's answers above. If they don't settle it, answer null.
@@ -161,10 +190,13 @@ def ai_answer(q, kind, opts, job):
     No answer -> None, with the AI's reason left in job["why"] for bank_unknown."""
     why = job.setdefault("why", {})
     choices = [o for o in opts if o and not re.match(r"select( an)? option", o, re.I)]
+    record, years = knowledge.read(), profile.load().get("experience_years")
     reply = ai_json(AI_PROMPT.format(
-        facts=facts(), title=job.get("title", ""), company=job.get("company", ""), desc=(job.get("desc") or "")[:6000],
+        record=("Candidate record:\n" + json.dumps(record, ensure_ascii=False)) if record else
+               "The resume above is the candidate record.",
+        years=num(years) if years is not None else "1", facts=facts(), title=job.get("title", ""), company=job.get("company", ""), desc=(job.get("desc") or "")[:6000],
         q=q, kind=kind, opts=("Options: " + " | ".join(choices) + "\n") if choices else ""),
-        HOME / profile.resume_for(job.get("title", "")))
+        () if record else HOME / profile.resume_for(job.get("title", "")))
     if reply is None:
         why[norm_q(q)] = "The AI was unavailable (no Groq key, quota or network)."
         return None
@@ -182,7 +214,7 @@ def ai_answer(q, kind, opts, job):
         why[norm_q(q)] = "Asks about a certification or licence: confirm it yourself."
         return None  # second check: never claim a credential, even if the model does
     print(f"     [ai{' per-job' if reply.get('job_specific') else ''}] {q[:60]!r} -> {a[:70]!r}")
-    if reply.get("job_specific"):
+    if reply.get("job_specific") or is_years(q):  # logged for review, not reused
         db.insert("ai_answers", {"time": db.now(), "site": job.get("site", ""), "job": f"{job.get('title', '')} @ {job.get('company', '')}",
                                  "question": q, "answer": a, "job_url": job.get("url", "")})
     else:
@@ -271,12 +303,25 @@ def answer(q, kind, opts=()):
         return pick(LANG_LEVEL.get(str(level).lower(), r"(?!)")) if level else None
     if kind == "text" and re.search(r"\b(phone|mobile|contact number|whatsapp)\b", ql):
         return PHONE or None
+    asked = skill_phrases(q) if is_years(q) else []
+    if asked and p.get("experience_years") is not None:  # a skill in the record counts as the total experience
+        have = knowledge.skills()
+        if not all(knowledge.skill_key(s) in have for s in asked):
+            return None  # not listed under this name -> the AI (it knows synonyms)
+        n = p["experience_years"]
+        value = years_option(opts, n) if choice else num(n)
+        if value is not None:
+            record_rule(q, kind, opts, value)
+        return value
     if re.search(r"how many years|years of (work )?experience|experience (do you have|in years)|(total|relevant|work) (work )?experience"
                  r"|experience\W*\(?in years", ql) and p.get("experience_years") is not None:
         if re.search(r"experience\s+(do you have\s+)?(in|with|using|of|on)\s+(?!years?\b|total\b)\w", ql):
             return None  # "experience in Revit" is a skill question -> the AI, not the total
         n = p["experience_years"]
-        return years_option(opts, n) if choice else num(n)
+        value = years_option(opts, n) if choice else num(n)
+        if value is not None:
+            record_rule(q, kind, opts, value)
+        return value
     if kind in ("text", "typeahead") and re.search(r"\b(city|location|where are you (based|located)|current location)\b", ql):
         return p.get("location", {}).get("city") or None
     return None
@@ -287,14 +332,25 @@ def selftest():
     import tempfile
     from pathlib import Path
     tmp = Path(tempfile.mkdtemp())
-    real_path, real_db = profile.PATH, db.DB
+    real_path, real_db, real_record = profile.PATH, db.DB, knowledge.PATH
     profile.PATH, db.DB, db._conn = tmp / "profile.json", tmp / "t.db", None
+    knowledge.PATH = tmp / "candidate.json"
+    knowledge.save({**knowledge.EMPTY, "skills": [{"name": n} for n in ("Python", "React", "Node.js")]})
     profile.PATH.write_text(json.dumps({
         "location": {"city": "Faridabad", "country": "India"}, "experience_years": 1, "notice_days": 0,
         "salary": {"currency": "INR", "current": 0, "expected": 350000},
         "languages": {"English": "fluent", "Hindi": "native"}, "tracks": []}))
     try:
-        assert answer("How many years of experience do you have with Python?*", "text") is None  # skill -> the AI
+        assert answer("How many years of experience do you have with Python?*", "text") == "1"  # a listed skill -> total years
+        assert answer("How many years of work experience do you have with Python?*", "text") == "1"
+        assert answer("How many years of Python experience do you have?", "text") == "1"
+        assert answer("Years of experience using Python & React", "select", ["0", "1"]) == "1"
+        assert answer("Years of experience with nodejs", "text") == "1"
+        assert answer("Years of experience with Python and Revit", "text") is None  # one unlisted -> the AI
+        assert answer("How many years of Salesforce experience do you have?", "text") is None
+        assert skill_phrases("What is your total work experience? (in years)") == []
+        assert skill_phrases("How many years of experience do you have?") == []
+        assert skill_phrases("Total years of relevant experience") == []
         assert answer("What is your total work experience? (in years)*", "text") == "1"
         assert answer("Total years of experience", "select", ["Select", "0", "1", "2-3"]) == "1"
         assert answer("Years of experience in sales", "select", ["0", "1"]) is None  # a skill -> the AI
@@ -324,15 +380,47 @@ def selftest():
         assert answer(q, "radio", ["Yes", "No"]) is None
         bank_unknown(q, "radio", ["Yes", "No"], {"site": "Naukri", "url": "u1", "why": {norm_q(q): "Not in profile."}})
         bank_record("are you CPC  certified ?", "radio", ["Yes", "No"], "LinkedIn", "u2")  # same question
-        r = db.rows("SELECT * FROM questions")
+        r = db.rows("SELECT * FROM questions WHERE answered_by IS NOT 'rule'")  # rule answers are listed too
         assert len(r) == 1 and r[0]["times_seen"] == 2 and r[0]["options"] == "Yes | No" and r[0]["reason"] == "Not in profile."
-        db.run("UPDATE questions SET answer = 'no', answered_by = 'you'")
+        db.run("UPDATE questions SET answer = 'no', answered_by = 'you' WHERE key = ?", norm_q(q))
         assert answer("Are you CPC certified?", "radio", ["Yes", "No"]) == "No"  # the user's answer beats every rule
         assert answer("Are you CPC certified?", "radio", ["Certified", "Not yet"]) is None  # doesn't fit these options
         bank_record(q, "radio", ["Yes", "No"], answer="Yes", source="AI")  # never overwrites the user's answer
-        assert db.rows("SELECT answer FROM questions")[0]["answer"] == "no"
+        assert db.rows("SELECT answer FROM questions WHERE key = ?", norm_q(q))[0]["answer"] == "no"
+
+        def row(question):
+            return db.rows("SELECT answer, answered_by FROM questions WHERE key = ?", norm_q(question))[0]
+
+        py = "How many years of Python experience do you have?"
+        assert row(py) == {"answer": "1", "answered_by": "rule"}  # listed with the other questions
+        profile.PATH.write_text(profile.PATH.read_text().replace('"experience_years": 1', '"experience_years": 2'))
+        profile._cache["mtime"] = None
+        assert answer(py, "text") == "2" and row(py)["answer"] == "2"  # follows the profile
+        db.run("UPDATE questions SET answer = '5', answered_by = 'you' WHERE key = ?", norm_q(py))
+        assert answer(py, "text") == "5" and row(py) == {"answer": "5", "answered_by": "you"}
+        bank_record("Years of experience in Revit", "text", answer="1", source="AI")
+        assert answer("Years of experience in Revit", "text") is None  # made under the old rule: ignored
+        bank_record("Years of experience with React", "text", answer="0", source="AI")
+        assert answer("Years of experience with React", "text") == "2"
+        assert row("Years of experience with React") == {"answer": "2", "answered_by": "rule"}
+        bank_record("Are you ok with shifts?", "text", answer="Yes", source="AI")
+        assert answer("Are you ok with shifts?", "text") == "Yes"
+
+        g, calls = globals(), []
+        real_ai = g["ai_json"]
+        try:
+            g["ai_json"] = lambda prompt, pdfs=(), **k: (calls.append((prompt, pdfs)), {"answer": "0", "job_specific": False})[1]
+            q = "Years of experience in AutoCAD"
+            assert ai_answer(q, "text", (), {"title": "x"}) == "0"
+            assert "Node.js" in calls[0][0] and not calls[0][1]  # the record, not the resume
+            assert '"2"' in calls[0][0] and not db.rows("SELECT 1 FROM questions WHERE key = ?", norm_q(q))  # not reused
+            knowledge.PATH.unlink()
+            ai_answer("Why us?", "textarea", (), {"title": "x"})
+            assert calls[1][1].name == "resume.pdf"  # no record yet: the resume as before
+        finally:
+            g["ai_json"] = real_ai
     finally:
-        profile.PATH, db.DB, db._conn = real_path, real_db, None
+        profile.PATH, db.DB, db._conn, knowledge.PATH = real_path, real_db, None, real_record
         profile._cache["mtime"] = None
     print("answers selftest ok")
 
