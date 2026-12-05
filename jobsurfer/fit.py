@@ -15,7 +15,7 @@ import time
 from jobsurfer import HOME, answers, db, env, knowledge, profile
 
 PROMPT_PATH = HOME / "match_prompt.txt"
-MODELS = ("openai/gpt-oss-20b", "openai/gpt-oss-120b")  # the small one first: form answers lean on 120b
+MODELS = ("openai/gpt-oss-20b",)  # only the small one: form answers lean on 120b, so fit checks never spend it
 DEFAULT_PROMPT = (
     "You decide whether this candidate should apply to this job. Say apply only if the job's main work matches "
     "skills or experience in their record. Skip if: it needs clearly more experience than they have, or is a senior, "
@@ -191,6 +191,7 @@ def selftest():
         except Stop:
             pass
         g["_left"] = None
+        assert MODELS == ("openai/gpt-oss-20b",)  # never the 120b that form answers lean on
         check({"site": "Naukri", "id": "9", "title": "t", "company": "c", "loc": "Pune", "desc": "d"})
         assert "Pune" in calls[-1]
 
