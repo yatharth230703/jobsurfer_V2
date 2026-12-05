@@ -46,10 +46,11 @@ def main_resume(p=None):
     return (p or load()).get("resume") or "resume.pdf"
 
 
-def title_matches(title):
+def title_matches(title, words=True):
+    """No excluded word and, unless words=False (the AI judges the job instead), one of the tracks' title words."""
     load()
     c = _cache
-    return bool(c["ok"].search(title)) and not c["bad"].search(c["allow"].sub(" ", title))
+    return (not words or bool(c["ok"].search(title))) and not c["bad"].search(c["allow"].sub(" ", title))
 
 
 def resume_for(title):

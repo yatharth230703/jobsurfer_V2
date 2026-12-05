@@ -19,6 +19,8 @@ CREATE TABLE IF NOT EXISTS ai_answers (           -- job-specific AI answers: lo
 CREATE TABLE IF NOT EXISTS jobs (                 -- every application attempt, latest status per job
     site TEXT, job_id TEXT, title TEXT, company TEXT, location TEXT, url TEXT, status TEXT, query TEXT, time TEXT,
     description TEXT, resume TEXT, skills TEXT, PRIMARY KEY (site, job_id));
+CREATE TABLE IF NOT EXISTS fit_checks (           -- AI verdicts on job descriptions, see fit.py
+    site TEXT, job_id TEXT, input_hash TEXT, apply INTEGER, reason TEXT, time TEXT, PRIMARY KEY (site, job_id));
 CREATE TABLE IF NOT EXISTS external_jobs (        -- LinkedIn matches without Easy Apply: apply on the company site
     job_id TEXT PRIMARY KEY, found_on TEXT, title TEXT, company TEXT, location TEXT, query TEXT, url TEXT, resume TEXT,
     applied INTEGER DEFAULT 0);
