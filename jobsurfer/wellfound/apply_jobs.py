@@ -5,7 +5,7 @@
     jobsurfer wellfound --selftest
 
 Own Chrome profile copy (wellfound/chrome_data), human mouse helpers (sr), and profile.json's keywords, title filter
-and answers (answers.py: the user's answers, profile rules, then Groq with the resume + profile).
+and answers (answers.py: the user's answers, profile rules, then Groq with the candidate record + profile).
 Search: each keyword is typed into Wellfound's role box as a free-text term; location/remote filters are whatever
 the user's saved Wellfound search already has. Off-platform jobs are hidden via Wellfound's own checkbox.
 """
@@ -16,14 +16,15 @@ import time
 
 from playwright.sync_api import TimeoutError as PWTimeout, sync_playwright
 
-from jobsurfer import HOME, PROFILE, db, env, profile
+from jobsurfer import HOME, PROFILE, db, fit, profile
 from jobsurfer.answers import bank_unknown, smart_answer
 
 HERE = HOME / "wellfound"
 from jobsurfer.linkedin import send_request as sr  # noqa: E402  human mouse/scroll helpers, profile copy
 
 sr.LOCAL_DATA = HERE / "chrome_data"  # own profile copy, so it can run beside the LinkedIn bots
-RETRY_STATUSES = ("error", "timeout", "unknown_question", "form_error", "no_button", "ai_error")
+RETRY_STATUSES = ("error", "timeout", "unknown_question", "form_error", "no_button", "ai_error",
+                  "skipped_fit", "fit_unchecked")
 MODAL = '[data-test="JobApplication-Modal"]'
 SUBMIT = '[data-test="JobApplicationModal--SubmitButton"]'
 
@@ -139,6 +140,10 @@ def apply_job(page, job, dry_run):
     btn = sr.first_visible(page, ':is(button, a):text-is("Apply")') or sr.first_visible(page, ':is(button, a):text-is("Apply now")')
     if not btn:
         return "already_applied" if re.search(r"\bApplied\b", body) else "no_button"
+    verdict, reason = fit.check(job)
+    print(f"     fit: {verdict}: {reason}")
+    if verdict != "apply":
+        return verdict
     sr.human_click(page, btn)
     try:
         page.locator(MODAL).wait_for(timeout=15000)
@@ -187,8 +192,7 @@ def main():
     args = ap.parse_args()
     if args.selftest:
         return selftest()
-    if not env("GROQ_API_KEY"):
-        raise SystemExit("Wellfound's open questions need a Groq key: rerun `jobsurfer init` to add one.")
+    fit.start(args.limit)  # also stops here without a Groq key, which the open questions need too
 
     done, seen = db.done_ids("Wellfound", RETRY_STATUSES), set()
     queries = profile.search_queries()
@@ -211,8 +215,9 @@ def main():
                     break
                 search(page, query)
                 jobs = collect_jobs(page, args.scrolls)
-                picks = [(u, t) for u, t in jobs.items() if u not in seen and profile.title_matches(t)
-                         and re.search(r"/jobs/(\d+)", u).group(1) not in done]
+                picks = [(u, t) for u, t in jobs.items() if u not in seen and profile.title_matches(t, words=False)
+                         and re.search(r"/jobs/(\d+)", u).group(1) not in done
+                         and (fit.cached("Wellfound", re.search(r"/jobs/(\d+)", u).group(1)) or ("",))[0] != "skipped_fit"]
                 seen.update(jobs)
                 print(f"[{query}] {len(jobs)} jobs, {len(picks)} to try")
                 for url, title in picks:
@@ -222,7 +227,7 @@ def main():
                     print(f"  -> {title}  {url}")
                     try:
                         status = apply_job(page, job, args.dry_run)
-                    except sr.SessionLost:
+                    except (sr.SessionLost, fit.Stop):
                         raise
                     except PWTimeout:
                         status = "timeout"
@@ -250,6 +255,8 @@ def main():
                     else:
                         sr.pause(3, 10)
                 sr.pause(4, 12)
+        except fit.Stop as e:
+            print(e)
         except sr.SessionLost as e:
             print(f"Session lost ({e}); stopping.")
         finally:
@@ -259,6 +266,7 @@ def main():
 
 def selftest():
     assert re.search(r"/jobs/(\d+)", "https://wellfound.com/jobs/123-content-writer").group(1) == "123"
+    assert {"skipped_fit", "fit_unchecked"} <= set(RETRY_STATUSES)
     print("selftest ok")
 
 

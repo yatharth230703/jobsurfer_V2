@@ -22,14 +22,14 @@ from urllib.parse import quote
 
 from playwright.sync_api import TimeoutError as PWTimeout, sync_playwright
 
-from jobsurfer import HOME, PROFILE, db, profile
+from jobsurfer import HOME, PROFILE, db, fit, profile
 from jobsurfer.answers import bank_answer, bank_unknown, norm_q, smart_answer
 
 HERE = HOME / "naukri"
 from jobsurfer.linkedin import send_request as sr  # noqa: E402  human mouse/scroll helpers, profile copy, session checks
 
 sr.LOCAL_DATA = HERE / "chrome_data"  # Naukri's own profile copy, separate from LinkedIn's
-RETRY_STATUSES = ("error", "timeout", "no_button", "unclear", "not_applied")
+RETRY_STATUSES = ("error", "timeout", "no_button", "unclear", "not_applied", "skipped_fit", "fit_unchecked")
 DAILY_LIMIT = re.compile(r"daily (apply )?(limit|quota)|reached (the|your) (daily )?(apply|application) limit", re.I)
 SUCCESS = re.compile(r"successfully applied", re.I)
 DRAWER = ".chatbot_Drawer"
@@ -180,6 +180,10 @@ def apply_job(page, job, dry_run):
     sr.read_profile(page)  # skim the description
     body = page.evaluate("document.body.innerText")
     job.update(site="Naukri", desc=body[body.find("Job description"):][:6000] if "Job description" in body else body[:6000])
+    verdict, reason = fit.check(job)
+    print(f"     fit: {verdict}: {reason}")
+    if verdict != "apply":
+        return verdict
     if dry_run:
         sr.wheel_into_view(page, btn)
         box = btn.bounding_box()
@@ -230,6 +234,7 @@ def main():
     p = profile.load()
     if p.get("location", {}).get("country", "").strip().lower() != "india":
         raise SystemExit("Naukri is India-only; your profile's country is " + repr(p.get("location", {}).get("country")))
+    fit.start(args.limit)
     done = db.done_ids("Naukri", RETRY_STATUSES)
     years = round(p.get("experience_years", 0))
     searches = [(q, a) for q in profile.search_queries() for a in profile.areas() if a.get("naukri") or a.get("remote")]
@@ -251,14 +256,15 @@ def main():
                 if applied >= args.limit:
                     break
                 cards = collect(page, search_url(query, area, args.days, years), args.pages)
-                picks = [c for c in cards if c["id"] not in done and profile.title_matches(c["title"])
-                         and profile.location_ok(c["loc"], area)]
+                picks = [c for c in cards if c["id"] not in done and profile.title_matches(c["title"], words=False)
+                         and profile.location_ok(c["loc"], area)
+                         and (fit.cached("Naukri", c["id"]) or ("",))[0] != "skipped_fit"]
                 print(f"[{query} / {area['name']}] {len(cards)} jobs, {len(picks)} to try")
                 for job in picks:
                     print(f"  -> {job['title']} | {job['company']} | {job['loc']}")
                     try:
                         status = apply_job(page, job, args.dry_run)
-                    except (sr.SessionLost, DailyLimit):
+                    except (sr.SessionLost, DailyLimit, fit.Stop):
                         raise
                     except PWTimeout:
                         status = "timeout"
@@ -286,6 +292,8 @@ def main():
                     else:
                         sr.pause(3, 10)
                 sr.pause(4, 12)
+        except fit.Stop as e:
+            print(e)
         except DailyLimit:
             print("Naukri's daily apply limit reached; stopping.")
         except sr.SessionLost as e:
@@ -304,6 +312,7 @@ def selftest():
     job = {"url": "u"}
     assert answer("What is your gender identity?", "radio", ["Male", "Female"], job) in (None, "Male", "Female")
     assert DAILY_LIMIT.search("You have reached your daily apply limit") and SUCCESS.search("You have successfully applied to")
+    assert {"skipped_fit", "fit_unchecked"} <= set(RETRY_STATUSES)
     print("selftest ok")
 
 

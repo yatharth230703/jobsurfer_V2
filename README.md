@@ -67,6 +67,14 @@ jobsurfer profile
 
 Your answers to the questions are saved in `intake.json`. If building the profile fails (e.g. Groq is busy), the next `jobsurfer profile` offers to reuse them, so you don't type them again.
 
+**Candidate record.** Setup also builds `candidate.json`: your education, work, projects and skills, read from your resume(s). The bots use it to judge jobs and answer forms. To add your LinkedIn profile, use **More → Save to PDF** on your own profile page, put the file in `knowledge/` inside your jobsurfer folder, and run:
+
+```bash
+jobsurfer profile --knowledge   # rebuilds only the record; also needed once after updating from an older version
+```
+
+Check it on the dashboard's **Profile & key** tab. A skill it lists counts as your total years of experience on application forms; any other skill counts as 0.
+
 To change the profile afterwards, use the dashboard's **Profile & key** tab ([section 6](#6-the-dashboard)), or edit `profile.json` by hand. Bots re-read it whenever it changes. Set `"on": false` on a track to stop searching it.
 
 > If you use several resumes, give LinkedIn's saved resumes **the same file names** as the PDFs in your folder, so the bot can pick the right one per job.
@@ -104,6 +112,10 @@ Managing bots:
 
 ### Applying to jobs
 
+#### The fit check
+
+`linkedin-apply`, `naukri` and `wellfound` read each job's description and ask Groq whether you should apply. Edit the rules it follows in **Profile & key → Job matching prompt** (Reset restores the default). Skipped jobs show the AI's reason under **Applied → Every attempt**, and are judged again if you change the prompt, record or preferences. If the AI can't answer, the job is not applied to. A run stops when the Groq quota is used up, or after judging 5 jobs for every application asked for (`--limit`).
+
 #### `linkedin-apply`: Easy Apply on LinkedIn
 
 ```bash
@@ -112,10 +124,10 @@ jobsurfer linkedin-apply --limit 20            # real applications
 ```
 
 - Searches every query in your profile in each of your search areas (home area, relocation cities, remote), for jobs posted in the past week.
-- Opens only Easy Apply jobs whose title passes your profile's title filter.
+- Opens Easy Apply jobs whose title has none of your excluded words, and applies only if the AI says the job fits (see [The fit check](#the-fit-check)).
 - Picks the right resume and answers the form using your answers, then profile rules, then Groq.
 - A question nobody can answer discards that application and goes to the dashboard's **Questions** tab. Once you answer it there, every bot reuses the answer.
-- Matching jobs **without** Easy Apply are saved to the dashboard's **Apply on company site** tab.
+- Matching jobs **without** Easy Apply (their titles must also contain one of your title words) are saved to the dashboard's **Apply on company site** tab.
 
 | Option | Default | Meaning |
 |---|---|---|
@@ -314,7 +326,7 @@ Opens a page on your own computer (nothing is put online). Ctrl+C in the termina
 | **Applied** | every application on every site, with status and the search that found it |
 | **Apply on company site** | matching LinkedIn jobs without Easy Apply. Open one, apply on the company site, tick it off. |
 | **Connections** | everyone `linkedin-connect` and `linkedin-company-people` reached: company, headline, which "who" search picked them (and their rank), and status. Filter by search or show failed attempts too. |
-| **Profile & key** | your `profile.json` as a form: details forms ask for, job tracks (turn one off, edit its searches, add or delete one), the title filter and search areas. Save keeps the old version as `profile.old.json` and warns about searches the title filter would skip. Also shows the saved Groq key (last 4 characters) and takes a new one, checked with Groq before it is saved. |
+| **Profile & key** | your `profile.json` as a form: details forms ask for, job tracks (turn one off, edit its searches, add or delete one), the title filter and search areas. Also the **job matching prompt** and your **background record**. Save keeps the old version as `profile.old.json` and warns about searches the title filter would skip. Also shows the saved Groq key (last 4 characters) and takes a new one, checked with Groq before it is saved. |
 
 Press **Refresh** to load new results while bots are running.
 
@@ -329,6 +341,9 @@ Everything lives in your jobsurfer folder: `~/jobsurfer` by default, or the fold
 | `*.pdf` | your resume(s); `resume.pdf` is the default one |
 | `profile.json` | your search keywords, title filters, locations and form facts (edit freely) |
 | `profile.old.json` | the previous profile, kept each time you save from the dashboard |
+| `candidate.json` | your background record (previous: `candidate.old.json`) |
+| `knowledge/*.pdf` | extra documents for the record, e.g. LinkedIn's Save to PDF |
+| `match_prompt.txt` | your own job matching rules, if you changed them |
 | `intake.json` | your answers to the profile questions, reused by `jobsurfer profile` |
 | `.env` | phone, Groq key and Chrome profile name (private, never shared) |
 | `jobsurfer.db` | every result (SQLite); the dashboard reads it |
