@@ -1,8 +1,8 @@
 #!/bin/sh
 # Install or update jobsurfer on a Mac, then run its setup. Paste into Terminal:
-#   curl -fsSL https://raw.githubusercontent.com/yatharth230703/Job_surfer/main/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/yatharth230703/jobsurfer_V2/main/install.sh | sh
 set -e
-PKG="jobsurfer @ https://github.com/yatharth230703/Job_surfer/archive/refs/heads/main.zip"
+PKG="jobsurfer @ https://github.com/yatharth230703/jobsurfer_V2/archive/refs/heads/main.zip"
 
 if [ ! -d "/Applications/Google Chrome.app" ] && [ ! -d "$HOME/Applications/Google Chrome.app" ]; then
   echo "Install Google Chrome first (https://www.google.com/chrome/), log in to LinkedIn, Naukri and Wellfound in it, then run this again."

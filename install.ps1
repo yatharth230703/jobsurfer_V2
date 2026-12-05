@@ -1,7 +1,7 @@
 # Install or update jobsurfer on Windows, then run its setup. Paste into PowerShell:
-#   irm https://raw.githubusercontent.com/yatharth230703/Job_surfer/main/install.ps1 | iex
+#   irm https://raw.githubusercontent.com/yatharth230703/jobsurfer_V2/main/install.ps1 | iex
 $ErrorActionPreference = "Stop"
-$pkg = "jobsurfer @ https://github.com/yatharth230703/Job_surfer/archive/refs/heads/main.zip"
+$pkg = "jobsurfer @ https://github.com/yatharth230703/jobsurfer_V2/archive/refs/heads/main.zip"
 
 $chrome = "$env:ProgramFiles\Google\Chrome\Application\chrome.exe",
           "${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe",
