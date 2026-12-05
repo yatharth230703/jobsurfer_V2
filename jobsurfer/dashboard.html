@@ -207,7 +207,7 @@ function applied() {
     ${js.length ? `<div class="scroll"><table><tr><th>When</th><th>Site</th><th>Job</th><th>Company</th><th class="hide-sm">Location</th><th>Status</th><th class="hide-sm">Search</th></tr>
       ${js.slice(0, 1000).map(j => `<tr><td class="small">${esc(day(j.time))}</td><td>${esc(j.site)}</td><td>${link(j.url, j.title)}</td>
         <td>${esc(j.company)}</td><td class="hide-sm">${esc(j.location)}</td>
-        <td><span class="tag ${APPLIED(j.status) ? "ok" : "no"}">${esc(j.status)}</span></td><td class="hide-sm small muted">${esc(j.query)}</td></tr>`).join("")}
+        <td><span class="tag ${APPLIED(j.status) ? "ok" : "no"}">${esc(j.status)}</span>${j.status === "skipped_fit" && j.reason ? `<div class="small muted">${esc(j.reason)}</div>` : ""}</td><td class="hide-sm small muted">${esc(j.query)}</td></tr>`).join("")}
     </table></div>` : `<div class="empty">No applications match.</div>`}`;
 }
 function bindApplied() { bind("js", "jSite"); bind("jt", "jStatus"); bind("jd", "jDays"); bind("jq", "jSearch", "input"); }
@@ -272,6 +272,7 @@ function bindPeople() { bind("cw", "cWho"); bind("cs", "cShow"); bind("cq", "cSe
 // P is the copy being edited: every input carries data-p (its path in P) and data-t (how to read it back).
 let P = null, pMsg = "";
 let cDraft = null, cMsg = "";  // unsaved candidate record text, kept across redraws
+let mDraft = null, mMsg = "";  // same for the job matching prompt
 const clone = o => JSON.parse(JSON.stringify(o));
 const getp = (o, path) => path.split(".").reduce((x, k) => x == null ? x : x[k], o);
 const setp = (o, path, v) => { const ks = path.split("."); const last = ks.pop(); ks.reduce((x, k) => x[k] ??= {}, o)[last] = v; };
@@ -304,7 +305,11 @@ function profileTab() {
         ${D.candidate ? "" : "None yet: run <code>jobsurfer profile --knowledge</code> in a terminal."}</div>
       <label class="f wide"><textarea id="cand" rows="14" spellcheck="false">${esc(cDraft ?? (D.candidate ? JSON.stringify(D.candidate, null, 2) : ""))}</textarea></label>
       <div class="row"><button class="btn primary" id="cands">Save record</button><span id="candm">${cMsg}</span></div></div>`;
-  if (!D.profile) return `<div class="empty">No profile yet. Run <code>jobsurfer profile</code> in a terminal to build one from your resume.</div>${record}${key}`;
+  const matching = `<h2>Job matching prompt</h2><div class="card">
+      <div class="muted small">The rules the AI follows to decide whether to apply. The job and your background are added automatically.</div>
+      <label class="f wide"><textarea id="mp" rows="7">${esc(mDraft ?? D.match_prompt)}</textarea></label>
+      <div class="row"><button class="btn primary" id="mps">Save prompt</button><button class="btn" id="mpr">Reset to default</button><span id="mpm">${mMsg}</span></div></div>`;
+  if (!D.profile) return `<div class="empty">No profile yet. Run <code>jobsurfer profile</code> in a terminal to build one from your resume.</div>${matching}${record}${key}`;
   P ??= clone(D.profile);
   const resumes = [...new Set([...D.pdfs, P.resume, ...P.tracks.map(t => t.resume)].filter(Boolean))];
   const track = (t, i) => `<div class="card">
@@ -314,7 +319,7 @@ function profileTab() {
         ${fld(`tracks.${i}.fit`, "How well it fits you", "text", {options: ["core", "adjacent", "stretch"]})}
         ${fld(`tracks.${i}.resume`, "Resume to send", "text", {options: resumes})}
         ${fld(`tracks.${i}.search_queries`, `Job searches, one per line (${(t.search_queries || []).length})`, "lines", {wide: true, rows: 6})}
-        ${fld(`tracks.${i}.title_words`, "Words a job title must contain (one of them), comma-separated", "comma", {wide: true, area: true, rows: 2})}
+        ${fld(`tracks.${i}.title_words`, "Words a title must contain for the company-site list and search-only (also picks the resume), comma-separated", "comma", {wide: true, area: true, rows: 2})}
         ${fld(`tracks.${i}.post_terms`, "Post search terms (for the hiring-posts bot), one per line", "lines", {wide: true})}</div></div>`;
   const area = (a, i) => `<div class="card">
       <div class="card-head">${fld(`areas.${i}.remote`, "Remote jobs", "bool")}<span class="grow"></span>
@@ -343,7 +348,7 @@ function profileTab() {
     <h2>Where to search</h2>${(P.areas || []).map(area).join("")}<button class="btn" data-add="areas">+ Add an area</button>
     <div class="savebar"><button class="btn primary" id="psave">Save profile</button>
       <button class="btn" id="pundo">Discard changes</button><span id="pmsg">${pMsg}</span></div>
-    ${record}${key}`;
+    ${matching}${record}${key}`;
 }
 function bindProfile() {
   const keyBtn = document.getElementById("gks");
@@ -354,6 +359,17 @@ function bindProfile() {
     if (r.ok) { if (P) collect(); D.key = r.key; pMsg = ""; render(); document.getElementById("gkm").textContent = "Key works and is saved"; }
     else { m.className = "err"; m.textContent = r.error; }
   };
+  const mp = document.getElementById("mp");
+  mp.oninput = () => { mDraft = mp.value; };
+  const savePrompt = async text => {
+    const r = await fetch("/api/match_prompt", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({text})});
+    const j = await r.json();
+    if (j.ok) { D.match_prompt = j.prompt; mDraft = null; mMsg = `<span class="saved">Saved.</span>`; }
+    else mMsg = `<span class="err">Couldn't save: ${esc(j.error || r.status)}</span>`;
+    render();
+  };
+  document.getElementById("mps").onclick = () => savePrompt(mp.value);
+  document.getElementById("mpr").onclick = () => savePrompt("");
   const cand = document.getElementById("cand");
   cand.oninput = () => { cDraft = cand.value; };
   document.getElementById("cands").onclick = async () => {

@@ -17,13 +17,14 @@ import urllib.parse as up
 
 from playwright.sync_api import TimeoutError as PWTimeout, sync_playwright
 
-from jobsurfer import HOME, PROFILE, db, profile
+from jobsurfer import HOME, PROFILE, db, fit, profile
 from jobsurfer.answers import bank_unknown, smart_answer
 from . import send_request as sr  # human mouse/scroll helpers, profile copy, session checks
 
 HERE = HOME / "linkedin"
 DAILY_LIMIT = re.compile(r"reached (the |today.s )?(daily )?(Easy Apply|application) limit", re.I)
-RETRY_STATUSES = ("error", "timeout", "unknown_question", "form_error", "stuck", "no_button")
+RETRY_STATUSES = ("error", "timeout", "unknown_question", "form_error", "stuck", "no_button",
+                  "skipped_fit", "fit_unchecked")
 resume_for = profile.resume_for
 
 
@@ -350,6 +351,10 @@ def apply_open_job(page, job, dry_run):
     except PWTimeout:
         debug_shot(page, "no_button", job["id"])
         return "no_button"  # retried next run
+    verdict, reason = fit.check(job)
+    print(f"      fit: {verdict}: {reason}")
+    if verdict != "apply":
+        return verdict
     sr.human_click(page, btn)  # wheels back up to the button after reading
     try:
         page.locator("dialog[open]").wait_for(timeout=10000)
@@ -416,6 +421,14 @@ def apply_open_job(page, job, dry_run):
     return "stuck"
 
 
+def sort_jobs(jobs, area):
+    """(Easy Apply jobs to open and let the AI judge, jobs to save without a check: those keep the title-word gate)."""
+    base = [j for j in jobs if not j["applied"] and profile.title_matches(j["title"], words=False)
+            and profile.location_ok(j["location"], area)]
+    picks = [j for j in base if j["easy"] and (fit.cached("LinkedIn", j["id"]) or ("",))[0] != "skipped_fit"]
+    return picks, [j for j in base if profile.title_matches(j["title"])]
+
+
 CARD_SEL = '[role=button][componentkey^="job-card-component-ref-"]'
 
 
@@ -466,6 +479,8 @@ def main():
     if args.selftest:
         return selftest()
 
+    if not (args.search_only or args.backfill):
+        fit.start(args.limit)
     done, seen, external, found = db.done_ids("LinkedIn", RETRY_STATUSES), set(), load_external(), load_found()
     searches = [(q, a) for q in profile.search_queries() for a in profile.areas() if a.get("linkedin_geo")]
     random.shuffle(searches)
@@ -503,9 +518,9 @@ def main():
                     sr.pause(2, 4)
                     jobs = [j for j in page.evaluate(CARDS_JS) if j["id"] not in seen]
                     seen.update(j["id"] for j in jobs)
-                    fits = [j for j in jobs if not j["applied"] and profile.title_matches(j["title"]) and profile.location_ok(j["location"], area)]
+                    easy, saveable = sort_jobs(jobs, area)
                     if args.search_only:
-                        new = [j for j in fits if j["id"] not in found][: args.limit - applied]
+                        new = [j for j in saveable if j["id"] not in found][: args.limit - applied]
                         for j in new:
                             save_found(j, where)
                             found.add(j["id"])
@@ -514,12 +529,12 @@ def main():
                         if applied >= args.limit or page_no == args.pages or not next_page(page):
                             break
                         continue
-                    for j in fits:
+                    for j in saveable:
                         if not j["easy"] and j["id"] not in external:
                             save_external(j, where)
                             external.add(j["id"])
                             print(f"  saved external: {j['title']} | {j['company']} | {j['location']}")
-                    picks = [j for j in fits if j["easy"] and j["id"] not in done]
+                    picks = [j for j in easy if j["id"] not in done]
                     print(f"[{where} p{page_no}] {len(jobs)} new cards, {len(picks)} easy apply to try")
                     for job in picks:
                         if applied >= args.limit:
@@ -544,7 +559,7 @@ def main():
                             read_job(page)
                             desc = job_description(page)
                             status = apply_open_job(page, job, args.dry_run)
-                        except sr.SessionLost:
+                        except (sr.SessionLost, fit.Stop):
                             raise
                         except PWTimeout as e:
                             status, desc = "timeout", ""
@@ -563,7 +578,7 @@ def main():
                             print("LinkedIn says the Easy Apply limit is reached; stopping.")
                             return
                         if not args.dry_run:
-                            log_job(job, status, where, desc if status in ("applied", "submitted_unverified") else None)
+                            log_job(job, status, where, desc if status in ("applied", "submitted_unverified", "skipped_fit") else None)
                         done.add(job["id"])
                         if status in ("applied", "submitted_unverified", "dry_run_ok"):
                             applied += 1
@@ -581,6 +596,8 @@ def main():
                     if applied >= args.limit or page_no == args.pages or not next_page(page):
                         break
                 sr.pause(4, 12)  # between searches
+        except fit.Stop as e:
+            print(e)
         except sr.SessionLost as e:
             print(f"Session lost ({e}); stopping.")
         finally:
@@ -619,6 +636,20 @@ def selftest():
     assert search_url("Data Analyst", area).endswith("keywords=Data+Analyst&f_TPR=r604800&geoId=106967730")
     assert "keywords=Data+Analyst+remote" in search_url("Data Analyst", {"remote": True, "linkedin_geo": "92000000"})
     assert DAILY_LIMIT.search("You reached today’s Easy Apply limit") and DAILY_LIMIT.search("reached the daily Easy Apply limit")
+    assert {"skipped_fit", "fit_unchecked"} <= set(RETRY_STATUSES)
+    jobs = [{"id": str(i), "title": t, "location": "India (Remote)", "applied": False, "easy": e}
+            for i, (t, e) in enumerate([("Data Analyst", True), ("Wizard", True), ("Senior Data Analyst", True),
+                                        ("Data Analyst", True), ("Wizard", False), ("Data Analyst", False)])]
+    real = profile.title_matches, profile.location_ok, fit.cached
+    try:
+        profile.title_matches = lambda t, words=True: "Senior" not in t and (not words or "Data" in t)
+        profile.location_ok = lambda loc, area: True
+        fit.cached = lambda site, job_id: ("skipped_fit", "no") if job_id == "3" else None
+        picks, saveable = sort_jobs(jobs, {})
+        assert [j["id"] for j in picks] == ["0", "1"]  # the AI judges unfamiliar titles; a cached skip isn't reopened
+        assert [j["id"] for j in saveable] == ["0", "3", "5"]  # saved without a check: keeps the title-word gate
+    finally:
+        profile.title_matches, profile.location_ok, fit.cached = real
     print("selftest ok")
 
 

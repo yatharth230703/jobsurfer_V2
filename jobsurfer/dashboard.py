@@ -7,7 +7,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
-from jobsurfer import HOME, db, env, knowledge, profile
+from jobsurfer import HOME, db, env, fit, knowledge, profile
 
 PAGE = Path(__file__).with_name("dashboard.html")
 
@@ -17,8 +17,11 @@ def data():
         "questions": db.rows("SELECT key, question, answer, kind, options, site, times_seen, last_seen, example_job, "
                              "answered_by, reason FROM questions ORDER BY times_seen DESC, last_seen DESC"),
         "ai_answers": db.rows("SELECT * FROM ai_answers ORDER BY time DESC LIMIT 500"),
-        "jobs": db.rows("SELECT site, job_id, title, company, location, url, status, query, time, resume FROM jobs "
-                        "ORDER BY time DESC"),
+        "jobs": db.rows("SELECT j.site, j.job_id, title, company, location, url, status, query, j.time, resume, f.reason "
+                        "FROM jobs j LEFT JOIN fit_checks f ON f.site = j.site AND f.job_id = j.job_id "
+                        "ORDER BY j.time DESC"),
+        "match_prompt": fit.prompt(),
+        "match_default": fit.DEFAULT_PROMPT,
         "external": db.rows("SELECT * FROM external_jobs ORDER BY found_on DESC"),
         "posts": db.rows("SELECT * FROM posts ORDER BY COALESCE(posted, found_on) DESC"),
         "connections": db.rows("SELECT * FROM connections ORDER BY time DESC"),
@@ -88,6 +91,9 @@ class Handler(BaseHTTPRequestHandler):
             elif self.path == "/api/candidate":
                 knowledge.save(req["record"])
                 return self.send(200, {"ok": True})
+            elif self.path == "/api/match_prompt":
+                fit.save_prompt(req["text"])
+                return self.send(200, {"ok": True, "prompt": fit.prompt()})
             elif self.path == "/api/key":
                 key = str(req["key"]).strip()
                 err = save_key(key) if key else "Paste a key first."
