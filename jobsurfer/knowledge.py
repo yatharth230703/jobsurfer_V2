@@ -12,8 +12,8 @@ import re
 from jobsurfer import HOME, answers
 
 PATH = HOME / "candidate.json"
-EMPTY = {"summary": None, "email": None, "links": [], "achievements": [], "education": [], "work": [], "projects": [],
-         "skills": [], "certifications": []}
+EMPTY = {"summary": None, "email": None, "links": [], "achievements": [], "publications": [], "positions": [],
+         "education": [], "work": [], "projects": [], "skills": [], "certifications": []}
 # list name -> (the fields that identify an item, the shape of one item)
 ITEMS = {
     "education": (("degree", "institute"),
@@ -31,7 +31,8 @@ Rules:
   "Languages: Python, Java" list Python and Java, never the heading.
 - work: every job, internship, research or leadership position under any heading, with its dates; its skills are the tools
   its own text names.
-- Publications, awards and positions of responsibility go in achievements.
+- publications: every paper or article, with where it appeared. positions: every position of responsibility (club,
+  society or college roles). achievements: awards, ranks and other wins. Leave none of these out.
 - links: full web addresses only.
 Text:
 {text}"""
@@ -78,11 +79,18 @@ def _text(v):
     return v.strip() or None if isinstance(v, str) else None
 
 
+def _entry(v):
+    """A line of a plain list; the AI often sends {"title": ..., "organization": ...} instead of one string."""
+    if isinstance(v, dict):
+        return ", ".join(s for s in map(_text, v.values()) if s) or None
+    return _text(v)
+
+
 def _strings(old, new):
     """old plus the strings in new it doesn't have yet (case ignored)."""
     out = list(old)
     seen = {s.lower() for s in out}
-    for s in map(_text, new) if isinstance(new, list) else []:
+    for s in map(_entry, new) if isinstance(new, list) else []:
         if s and s.strip() and s.lower() not in seen:
             seen.add(s.lower())
             out.append(s)
@@ -136,7 +144,7 @@ def valid(obj):
         return False
     if not all(obj[k] is None or isinstance(obj[k], str) for k in ("summary", "email")):
         return False
-    if not all(_str_list(obj[k]) for k in ("links", "achievements", "certifications")):
+    if not all(_str_list(obj[k]) for k in ("links", "achievements", "publications", "positions", "certifications")):
         return False
     for name, (_, shape) in ITEMS.items():
         if not isinstance(obj[name], list):
@@ -223,13 +231,17 @@ def selftest():
     assert len(b["skills"]) == 1 and b["skills"][0]["evidence"] == ["job", "project"]
     assert len(b["work"]) == 1 and b["work"][0]["end"] == "2026" and b["work"][0]["skills"] == ["SQL", "Kafka"]
     assert EMPTY == before and a["work"][0]["end"] is None  # merge never mutates its inputs
+    extra = merge(a, {"publications": ["A paper, IEEE 2026"], "positions": ["President, Club"]})  # their own slots
+    assert extra["publications"] == ["A paper, IEEE 2026"] and extra["positions"] == ["President, Club"] and valid(extra)
+    obj = merge(a, {"positions": [{"title": "President", "organization": "Club", "year": 2024, "x": None}, {}]})
+    assert obj["positions"] == ["President, Club, 2024"] and valid(obj)  # the AI often sends objects for these
     assert merge(a, None) == a and merge(a, {"skills": [3, ["Go"]], "work": "x", "unknown": 1}) == a
     assert [s["name"] for s in merge(a, {"skills": ["Go", "python"]})["skills"]] == ["Python", "Go"]  # plain strings count
     got = merge(EMPTY, {"links": ["LinkedIn", "Link", "https://x.dev/me", "github.com/me"]})["links"]
     assert got == ["https://x.dev/me", "github.com/me"]  # a link's label is not a link
     assert tidy("A\t\tB    (2025)  \n\n\n\tC", ["https://a.b", "https://a.b", None]) == "A B (2025)\nC\nLinks in this file: https://a.b"
     assert tidy("  ", []) == ""
-    assert all(w in PROMPT for w in ("never the heading", "research", "Publications"))
+    assert all(w in PROMPT for w in ("never the heading", "research", "publications", "positions"))
     n = merge(a, {"work": [{"title": "QA", "skills": "SQL", "start": 2024}], "links": [None, True],
                   "education": [{"degree": "B.Tech", "grade": 8.5}]})
     assert valid(n) and n["work"][1]["start"] == "2024" and n["education"][0]["grade"] == "8.5" and n["links"] == []

@@ -52,7 +52,7 @@ def candidate_slice():
     return {"summary": r["summary"], "education": r["education"],
             "work": [{k: v for k, v in w.items() if k != "highlights"} for w in r["work"]],
             "projects": [{"name": x.get("name"), "skills": x.get("skills", [])} for x in r["projects"]],
-            "skills": [x["name"] for x in r["skills"]],
+            "skills": [x["name"] for x in r["skills"]], "publications": r["publications"], "positions": r["positions"],
             **{k: p.get(k) for k in PREFS}}
 
 
