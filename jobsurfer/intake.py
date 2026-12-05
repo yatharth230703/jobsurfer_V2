@@ -13,6 +13,7 @@ import urllib.parse as up
 import urllib.request
 
 from jobsurfer import HOME, answers, env, knowledge, profile
+from jobsurfer.linkedin import own_profile
 
 WORLD_GEO = "92000000"
 JOB_TYPES = ["full-time", "part-time", "internship", "contract", "freelance"]
@@ -249,6 +250,7 @@ def open_for_editing(path):
 
 
 def build_record():
+    own_profile.refresh()
     knowledge.save(knowledge.build())
     print(f"Saved {knowledge.PATH}: check it on `jobsurfer dashboard` -> Profile & key.")
 

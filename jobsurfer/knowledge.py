@@ -39,7 +39,8 @@ Text:
 
 
 def sources():
-    return sorted(HOME.glob("*.pdf")) + sorted((HOME / "knowledge").glob("*.pdf"))
+    extra = HOME / "knowledge"  # linkedin.txt (linkedin/own_profile.py) and any PDFs the user adds
+    return sorted(HOME.glob("*.pdf")) + sorted(extra.glob("*.pdf")) + sorted(extra.glob("*.txt"))
 
 
 def tidy(text, links):
@@ -50,9 +51,11 @@ def tidy(text, links):
 
 
 def document_text(pdf):
-    """The PDF's text and links. Resumes are read by layout, so a date stays on the line of the job it belongs to."""
+    """The file's text and links. Resumes are read by layout, so a date stays on the line of the job it belongs to."""
     # ponytail: files in knowledge/ (LinkedIn's two-column export) are read in stream order, as layout would interleave
     # the columns; a two-column resume has that problem too -> detect columns if one shows up
+    if pdf.suffix == ".txt":
+        return tidy(pdf.read_text(encoding="utf-8"), [])
     from pypdf import PdfReader
     reader = PdfReader(pdf)
     mode = {} if pdf.parent.name == "knowledge" else {"extraction_mode": "layout"}
@@ -219,6 +222,7 @@ def selftest():
     from pathlib import Path
 
     from jobsurfer import answers, intake
+    from jobsurfer.linkedin import own_profile
 
     assert all(len(c) <= 20 for c in chunks("aaaa\n" * 10 + "b" * 50, 20))
     assert "".join(chunks("x\ny\nz", 2)).replace("\n", "") == "xyz"
@@ -250,8 +254,19 @@ def selftest():
     assert skill_key("Node.js") == skill_key("nodejs") and skill_key("C++") != skill_key("C")
 
     g = globals()
+    folder, real_home = Path(tempfile.mkdtemp()), g["HOME"]
+    (folder / "knowledge").mkdir()
+    for name in ("resume.pdf", "knowledge/linkedin.txt", "knowledge/extra.pdf", "notes.txt"):
+        (folder / name).write_text("Asha   Rao\n\nGo")
+    try:
+        g["HOME"] = folder
+        assert [p.name for p in sources()] == ["resume.pdf", "extra.pdf", "linkedin.txt"]
+        assert document_text(folder / "knowledge" / "linkedin.txt") == "Asha Rao\nGo"
+    finally:
+        g["HOME"] = real_home
+
     saved = {k: g[k] for k in ("PATH", "sources", "document_text")}
-    real_ai = answers.ai_json
+    real_ai, real_refresh, read_profiles = answers.ai_json, own_profile.refresh, []
     tmp, calls, replies = Path(tempfile.mkdtemp()), [], []
     try:
         g["PATH"], g["sources"] = tmp / "candidate.json", lambda: [tmp / "resume.pdf"]
@@ -273,7 +288,9 @@ def selftest():
         replies[:] = [{}, {}]  # nothing found: keep the old record
         assert fails() and read() == a
         replies[:] = [{"skills": [{"name": "Go"}]}, {"skills": [{"name": "Rust"}], "projects": [{"name": "p", "skills": ["Zig"]}]}]
+        own_profile.refresh = lambda: read_profiles.append(1)  # no browser in tests
         intake.run(["--knowledge"])
+        assert read_profiles == [1]  # LinkedIn is read before the record is built
         assert skills() == {"go", "rust", "zig"} and json.loads((tmp / "candidate.old.json").read_text()) == a
         try:
             save({"summary": 1})
@@ -299,7 +316,7 @@ def selftest():
         assert read() is None and skills() == set()
     finally:
         g.update(saved)
-        answers.ai_json = real_ai
+        answers.ai_json, own_profile.refresh = real_ai, real_refresh
     print("knowledge selftest ok")
 
 
