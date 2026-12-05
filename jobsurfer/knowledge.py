@@ -34,6 +34,7 @@ Rules:
 - publications: every paper or article, with where it appeared. positions: every position of responsibility (club,
   society or college roles). achievements: awards, ranks and other wins. Leave none of these out.
 - links: full web addresses only.
+- summary: one or two sentences from an About or summary section, if there is one.
 Text:
 {text}"""
 
@@ -61,6 +62,17 @@ def document_text(pdf):
     mode = {} if pdf.parent.name == "knowledge" else {"extraction_mode": "layout"}
     links = [a.get_object().get("/A", {}).get("/URI") for page in reader.pages for a in page.get("/Annots") or []]
     return tidy("\n".join(page.extract_text(**mode) or "" for page in reader.pages), links)
+
+
+# a record key -> what in the text shows there should be something for it
+MENTIONS = {"certifications": r"certification", "projects": r"^projects\b", "publications": r"^publications?\b|published",
+            "positions": r"positions? of responsibility|\bpresident\b|\bsecretary\b", "summary": r"^about$",
+            "work": r"experience", "skills": r"^skills\b|technical proficiency"}
+
+
+def skipped(text, reply):
+    """Keys the text clearly has something for but the reply left empty (the model drops sections now and then)."""
+    return [k for k, rx in MENTIONS.items() if not reply.get(k) and re.search(rx, text, re.I | re.M)]
 
 
 def chunks(text, size=9000):
@@ -183,6 +195,9 @@ def build():
         if not isinstance(reply, dict):
             raise SystemExit("The AI didn't answer (check the Groq key and quota); the candidate record is unchanged.")
         record = merge(record, reply)
+        if missed := skipped(text, reply):
+            print(f"  asking again, the first answer had no {', '.join(missed)}...")
+            record = merge(record, answers.ai_json(PROMPT.format(shape=json.dumps(shape), text=text), timeout=300))
     if record == EMPTY:
         raise SystemExit("The AI found nothing in your documents; the candidate record is unchanged.")
     return record
@@ -246,6 +261,8 @@ def selftest():
     assert tidy("A\t\tB    (2025)  \n\n\n\tC", ["https://a.b", "https://a.b", None]) == "A B (2025)\nC\nLinks in this file: https://a.b"
     assert tidy("  ", []) == ""
     assert all(w in PROMPT for w in ("never the heading", "research", "publications", "positions"))
+    assert skipped("Certifications\nX\nAbout\nY", {"certifications": [], "summary": "s"}) == ["certifications"]
+    assert skipped("nothing of the sort", {}) == [] and "About" in PROMPT
     n = merge(a, {"work": [{"title": "QA", "skills": "SQL", "start": 2024}], "links": [None, True],
                   "education": [{"degree": "B.Tech", "grade": 8.5}]})
     assert valid(n) and n["work"][1]["start"] == "2024" and n["education"][0]["grade"] == "8.5" and n["links"] == []
@@ -312,6 +329,10 @@ def selftest():
             assert len(built) == 2
         finally:
             intake.ask_yes, intake.build_record = real_ask, real_build
+        g["document_text"] = lambda pdf: "Certifications\nCloud cert"
+        replies[:] = [{"skills": ["Go"]}, {"certifications": ["Cloud cert"]}]  # a section skipped: asked once more
+        got = build()
+        assert got["certifications"] == ["Cloud cert"] and [s["name"] for s in got["skills"]] == ["Go"] and not replies
         PATH.write_text("{broken")
         assert read() is None and skills() == set()
     finally:
