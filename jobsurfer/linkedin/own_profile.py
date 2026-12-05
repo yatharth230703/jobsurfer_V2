@@ -63,6 +63,11 @@ def compose(main, pages):
     return "\n\n".join(parts + [trim(t) for t in pages.values()])
 
 
+def is_profile(url):
+    """A real profile address, not /in/me/ before LinkedIn has redirected it."""
+    return bool(re.search(r"/in/(?!me(/|$|\?))[^/?#]+", url))
+
+
 def read(page):
     """The profile as text; page is a logged-in LinkedIn tab."""
     from jobsurfer.linkedin import send_request as sr
@@ -87,8 +92,8 @@ def read(page):
         return page.locator("main").first.inner_text()
 
     open_("https://www.linkedin.com/in/me/")
-    if "/in/me" in page.url or "/in/" not in page.url:
-        raise RuntimeError(f"didn't reach your profile page ({page.url})")
+    page.wait_for_url(is_profile, timeout=30000)  # the redirect to your own address can take a while
+    sr.pause(3, 5)
     base = page.url.split("?")[0].rstrip("/")
     main = scroll()
     links = page.evaluate("() => [...document.querySelectorAll('a[href]')].map(a => a.getAttribute('href'))")
@@ -140,6 +145,8 @@ def selftest():
     assert "A paper" in text and "Rust" not in text and "Someone Else" not in text and "Talent Solutions" not in text
     assert detail_pages(["/in/x/details/projects/", "/in/x/details/add-connected-account/", "/in/x/details/honors/?a=1"]) == [
         "experience", "education", "skills", "projects", "honors"]
+    assert is_profile("https://www.linkedin.com/in/asha-rao-1/?x=1")
+    assert not is_profile("https://www.linkedin.com/in/me/") and not is_profile("https://www.linkedin.com/feed/")
     print("own_profile selftest ok")
 
 

@@ -67,7 +67,7 @@ jobsurfer profile
 
 Your answers to the questions are saved in `intake.json`. If building the profile fails (e.g. Groq is busy), the next `jobsurfer profile` offers to reuse them, so you don't type them again.
 
-**Candidate record.** Setup also builds `candidate.json`: your education, work, projects and skills, read from your resume(s). The bots use it to judge jobs and answer forms. To add your LinkedIn profile, use **More → Save to PDF** on your own profile page, put the file in `knowledge/` inside your jobsurfer folder, and run:
+**Candidate record.** Setup also builds `candidate.json`: your education, work, projects and skills, read from your resume(s) and your own LinkedIn profile. For LinkedIn a Chrome window opens on your profile and its "show all" pages and only reads them; the text is saved to `knowledge/linkedin.txt` and sent to Groq with your resume. It is automated access to LinkedIn, so it carries the same account risk as the bots. If it fails, the record is built from your resume (and the last saved copy). You can also put other PDFs in `knowledge/`. Check the record afterwards: the same job can appear twice when your resume and LinkedIn word it differently, and every skill listed counts for your years of experience. To rebuild:
 
 ```bash
 jobsurfer profile --knowledge   # rebuilds only the record; also needed once after updating from an older version
@@ -342,7 +342,7 @@ Everything lives in your jobsurfer folder: `~/jobsurfer` by default, or the fold
 | `profile.json` | your search keywords, title filters, locations and form facts (edit freely) |
 | `profile.old.json` | the previous profile, kept each time you save from the dashboard |
 | `candidate.json` | your background record (previous: `candidate.old.json`) |
-| `knowledge/*.pdf` | extra documents for the record, e.g. LinkedIn's Save to PDF |
+| `knowledge/` | extra documents for the record: `linkedin.txt` (read from your profile) and any PDFs you add |
 | `match_prompt.txt` | your own job matching rules, if you changed them |
 | `intake.json` | your answers to the profile questions, reused by `jobsurfer profile` |
 | `.env` | phone, Groq key and Chrome profile name (private, never shared) |
