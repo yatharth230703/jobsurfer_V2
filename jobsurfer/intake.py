@@ -12,7 +12,7 @@ import time
 import urllib.parse as up
 import urllib.request
 
-from jobsurfer import HOME, answers, env, profile
+from jobsurfer import HOME, answers, env, knowledge, profile
 
 WORLD_GEO = "92000000"
 JOB_TYPES = ["full-time", "part-time", "internship", "contract", "freelance"]
@@ -248,7 +248,14 @@ def open_for_editing(path):
         subprocess.run(["open", "-t", str(path)])
 
 
+def build_record():
+    knowledge.save(knowledge.build())
+    print(f"Saved {knowledge.PATH}: check it on `jobsurfer dashboard` -> Profile & key.")
+
+
 def run(argv=()):
+    if "--knowledge" in argv:  # rebuild only the candidate record; profile.json stays as it is
+        return build_record()
     if profile.PATH.exists() and not ask_yes(f"{profile.PATH} exists. Build a new one (the old one is kept as profile.old.json)?", False):
         return
     pdfs = sorted(HOME.glob("*.pdf"))
@@ -273,5 +280,9 @@ def run(argv=()):
     print(f"\nSaved {profile.PATH}: {len(p['tracks'])} tracks, {n} job searches.")
     for t in p["tracks"]:
         print(f"  [{t['fit']:8}] {t['name']} ({len(t['search_queries'])}): {', '.join(t['search_queries'][:4])}...")
+    try:
+        build_record()
+    except SystemExit as e:  # the profile is saved; the record can be built later
+        print(f"{e}\nRun `jobsurfer profile --knowledge` to try again.")
     print('Opening it now: edit anything, set "on": false on a track to skip it, save. Bots pick up changes on their own.')
     open_for_editing(profile.PATH)

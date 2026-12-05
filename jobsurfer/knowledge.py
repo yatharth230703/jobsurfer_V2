@@ -1,0 +1,238 @@
+"""The candidate record, HOME/candidate.json: what the user has studied, done and knows.
+
+Built from every HOME/*.pdf (resumes) plus HOME/knowledge/*.pdf (e.g. LinkedIn's "Save to PDF" of their own profile).
+The fit check and form answers read it instead of the resume. Facts from the user's profile.json stay there.
+"""
+
+
+import copy
+import json
+import re
+
+from jobsurfer import HOME, answers
+
+PATH = HOME / "candidate.json"
+EMPTY = {"summary": None, "email": None, "links": [], "achievements": [], "education": [], "work": [], "projects": [],
+         "skills": [], "certifications": []}
+# list name -> (the fields that identify an item, the shape of one item)
+ITEMS = {
+    "education": (("degree", "institute"),
+                  {"degree": None, "field": None, "institute": None, "start": None, "end": None, "grade": None}),
+    "work": (("title", "company"), {"title": None, "company": None, "start": None, "end": None, "skills": [], "highlights": []}),
+    "projects": (("name",), {"name": None, "skills": [], "outcome": None}),
+    "skills": (("name",), {"name": None, "evidence": []}),
+}
+PROMPT = """The text below is part of a candidate's resume or LinkedIn profile. Copy what it states into this JSON shape:
+{shape}
+Rules: report only what this text states. Use null (or an empty list) for anything it doesn't say. Never infer or invent
+skills, dates, employers or numbers. Text:
+{text}"""
+
+
+def sources():
+    return sorted(HOME.glob("*.pdf")) + sorted((HOME / "knowledge").glob("*.pdf"))
+
+
+def chunks(text, size=9000):
+    """text in pieces of at most size characters, broken at line ends where a line fits."""
+    out = [""]
+    for line in text.splitlines(keepends=True):
+        while line:
+            piece, line = line[:size], line[size:]
+            if len(out[-1]) + len(piece) > size:
+                out.append("")
+            out[-1] += piece
+    return [c for c in out if c]
+
+
+def _strings(old, new):
+    """old plus the strings in new it doesn't have yet (case ignored)."""
+    out = list(old)
+    seen = {s.lower() for s in out}
+    for s in new if isinstance(new, list) else []:
+        if isinstance(s, str) and s.strip() and s.lower() not in seen:
+            seen.add(s.lower())
+            out.append(s)
+    return out
+
+
+def _fill(target, part, shape):
+    """Merge part into target, field by field as shape says: lists grow, a filled value is never overwritten."""
+    for k, blank in shape.items():
+        if isinstance(blank, list):
+            target[k] = _strings(target.get(k) or [], part.get(k))
+        else:
+            v = part.get(k)
+            target[k] = target.get(k) or (v.strip() or None if isinstance(v, str) else None)
+
+
+def merge(record, part):
+    """A new record holding both; anything in part of the wrong type is ignored."""
+    out = copy.deepcopy(record)
+    if not isinstance(part, dict):
+        return out
+    _fill(out, part, {k: v for k, v in EMPTY.items() if k not in ITEMS})
+    for name, (keys, shape) in ITEMS.items():
+        def ident(item):
+            return tuple(str(item.get(k) or "").strip().lower() for k in keys)
+        index = {ident(i): i for i in out[name]}
+        for item in part.get(name) if isinstance(part.get(name), list) else []:
+            if not isinstance(item, dict) or not any(ident(item)):
+                continue
+            target = index.get(ident(item))
+            if target is None:
+                target = copy.deepcopy(shape)
+                _fill(target, item, shape)
+                if any(ident(target)):
+                    out[name].append(target)
+                    index[ident(target)] = target
+            else:
+                _fill(target, item, shape)
+    return out
+
+
+def _str_list(v):
+    return isinstance(v, list) and all(isinstance(s, str) for s in v)
+
+
+def valid(obj):
+    """The fixed keys with the right types (hand edits on the dashboard are checked with this)."""
+    if not isinstance(obj, dict) or set(obj) != set(EMPTY):
+        return False
+    if not all(obj[k] is None or isinstance(obj[k], str) for k in ("summary", "email")):
+        return False
+    if not all(_str_list(obj[k]) for k in ("links", "achievements", "certifications")):
+        return False
+    for name, (_, shape) in ITEMS.items():
+        if not isinstance(obj[name], list):
+            return False
+        for item in obj[name]:
+            if not isinstance(item, dict):
+                return False
+            if any(k in item and not _str_list(item[k]) for k, blank in shape.items() if isinstance(blank, list)):
+                return False
+    return all(isinstance(s.get("name"), str) for s in obj["skills"])
+
+
+def build():
+    """A fresh record from the PDFs, one AI call per chunk. SystemExit (nothing written) if anything fails."""
+    texts = []
+    for pdf in sources():
+        try:
+            text = answers.pdf_text(pdf)
+        except Exception as e:
+            raise SystemExit(f"Couldn't read {pdf.name}: {e}")
+        if text.strip():
+            texts.append(f"=== File: {pdf.name} ===\n{text}\n")
+        else:
+            print(f"{pdf.name} has no text (a scanned image?); left out.")
+    if not texts:
+        raise SystemExit("No readable PDF text, so no candidate record was built.")
+    shape = {**EMPTY, **{name: [item] for name, (_, item) in ITEMS.items()}}
+    parts = chunks("\n".join(texts))
+    record = copy.deepcopy(EMPTY)
+    for i, text in enumerate(parts, 1):
+        print(f"Reading your documents for the candidate record ({i}/{len(parts)})...")
+        reply = answers.ai_json(PROMPT.format(shape=json.dumps(shape), text=text), timeout=300)
+        if not isinstance(reply, dict):
+            raise SystemExit("The AI didn't answer (check the Groq key and quota); the candidate record is unchanged.")
+        record = merge(record, reply)
+    if record == EMPTY:
+        raise SystemExit("The AI found nothing in your documents; the candidate record is unchanged.")
+    return record
+
+
+def save(record):
+    if not valid(record):
+        raise ValueError("not a candidate record (same keys, lists of the same shape)")
+    PATH.parent.mkdir(parents=True, exist_ok=True)
+    if PATH.exists():
+        PATH.replace(PATH.with_name("candidate.old.json"))
+    PATH.write_text(json.dumps(record, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
+def read():
+    """The record, or None if there is none or it doesn't parse."""
+    try:
+        record = json.loads(PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return record if valid(record) else None
+
+
+def skill_key(s):
+    return re.sub(r"[\s._-]+", "", s.lower())
+
+
+def skills():
+    """Every skill the record names, including those listed under a job or project."""
+    r = read() or EMPTY
+    names = [s["name"] for s in r["skills"]] + [n for item in r["work"] + r["projects"] for n in item.get("skills", [])]
+    return {skill_key(n) for n in names}
+
+
+def selftest():
+    import tempfile
+    from pathlib import Path
+
+    from jobsurfer import answers, intake
+
+    assert all(len(c) <= 20 for c in chunks("aaaa\n" * 10 + "b" * 50, 20))
+    assert "".join(chunks("x\ny\nz", 2)).replace("\n", "") == "xyz"
+    before = copy.deepcopy(EMPTY)
+    a = merge(EMPTY, {"summary": "first", "skills": [{"name": "Python", "evidence": ["job"]}],
+                      "work": [{"title": "DE", "company": "Acme", "start": "2024", "skills": ["SQL"]}]})
+    b = merge(a, {"summary": "second", "email": "a@b.c", "skills": [{"name": "python", "evidence": ["project"]}],
+                  "work": [{"title": "de", "company": "ACME", "end": "2026", "skills": ["SQL", "Kafka"]}]})
+    assert b["summary"] == "first" and b["email"] == "a@b.c" and valid(b)
+    assert len(b["skills"]) == 1 and b["skills"][0]["evidence"] == ["job", "project"]
+    assert len(b["work"]) == 1 and b["work"][0]["end"] == "2026" and b["work"][0]["skills"] == ["SQL", "Kafka"]
+    assert EMPTY == before and a["work"][0]["end"] is None  # merge never mutates its inputs
+    assert merge(a, None) == a and merge(a, {"skills": ["Go"], "work": "x", "unknown": 1}) == a
+    assert valid(merge(a, {"work": [{"title": "QA", "skills": "SQL", "start": 2024}], "links": [None, 3]}))
+    assert not valid({**EMPTY, "skills": ["Python"]}) and not valid({"summary": None}) and valid(EMPTY)
+    assert not valid({**EMPTY, "work": [{"title": "x", "skills": "SQL"}]}) and not valid(None)
+    assert skill_key("Node.js") == skill_key("nodejs") and skill_key("C++") != skill_key("C")
+
+    g = globals()
+    saved = {k: g[k] for k in ("PATH", "sources")}
+    real_pdf, real_ai = answers.pdf_text, answers.ai_json
+    tmp, calls, replies = Path(tempfile.mkdtemp()), [], []
+    try:
+        g["PATH"], g["sources"] = tmp / "candidate.json", lambda: [tmp / "resume.pdf"]
+        answers.ai_json = lambda prompt, *a, **k: (calls.append(prompt), replies.pop(0))[1]
+
+        def fails():
+            try:
+                save(build())
+            except SystemExit:
+                return True
+            return False
+
+        save(a)
+        answers.pdf_text = lambda pdf: ""  # image-only PDF
+        assert fails() and not calls and read() == a
+        answers.pdf_text = lambda pdf: ("line of resume\n" * 900)  # two chunks
+        replies[:] = [{"summary": "s"}, None]
+        assert fails() and len(calls) == 2 and read() == a
+        replies[:] = [{}, {}]  # nothing found: keep the old record
+        assert fails() and read() == a
+        replies[:] = [{"skills": [{"name": "Go"}]}, {"skills": [{"name": "Rust"}], "projects": [{"name": "p", "skills": ["Zig"]}]}]
+        intake.run(["--knowledge"])
+        assert skills() == {"go", "rust", "zig"} and json.loads((tmp / "candidate.old.json").read_text()) == a
+        try:
+            save({"summary": 1})
+            raise AssertionError("saved an invalid record")
+        except ValueError:
+            pass
+        PATH.write_text("{broken")
+        assert read() is None and skills() == set()
+    finally:
+        g.update(saved)
+        answers.pdf_text, answers.ai_json = real_pdf, real_ai
+    print("knowledge selftest ok")
+
+
+if __name__ == "__main__":
+    from jobsurfer import knowledge  # run as a script this file is a second copy; test the one other modules import
+    knowledge.selftest()

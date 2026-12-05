@@ -271,6 +271,7 @@ function bindPeople() { bind("cw", "cWho"); bind("cs", "cShow"); bind("cq", "cSe
 // ---------- profile.json + Groq key ----------
 // P is the copy being edited: every input carries data-p (its path in P) and data-t (how to read it back).
 let P = null, pMsg = "";
+let cDraft = null, cMsg = "";  // unsaved candidate record text, kept across redraws
 const clone = o => JSON.parse(JSON.stringify(o));
 const getp = (o, path) => path.split(".").reduce((x, k) => x == null ? x : x[k], o);
 const setp = (o, path, v) => { const ks = path.split("."); const last = ks.pop(); ks.reduce((x, k) => x[k] ??= {}, o)[last] = v; };
@@ -298,7 +299,12 @@ function profileTab() {
         · get a free one at ${link("https://console.groq.com/keys", "console.groq.com/keys")}</div>
       <div class="row"><input type="password" id="gk" placeholder="Paste a new key (gsk_…)" autocomplete="off">
         <button class="btn primary" id="gks">Check & save</button><span class="saved" id="gkm"></span></div></div>`;
-  if (!D.profile) return `<div class="empty">No profile yet. Run <code>jobsurfer profile</code> in a terminal to build one from your resume.</div>${key}`;
+  const record = `<h2>Your background record</h2><div class="card">
+      <div class="muted small">What the AI knows about you (candidate.json), used to answer forms and judge jobs.
+        ${D.candidate ? "" : "None yet: run <code>jobsurfer profile --knowledge</code> in a terminal."}</div>
+      <label class="f wide"><textarea id="cand" rows="14" spellcheck="false">${esc(cDraft ?? (D.candidate ? JSON.stringify(D.candidate, null, 2) : ""))}</textarea></label>
+      <div class="row"><button class="btn primary" id="cands">Save record</button><span id="candm">${cMsg}</span></div></div>`;
+  if (!D.profile) return `<div class="empty">No profile yet. Run <code>jobsurfer profile</code> in a terminal to build one from your resume.</div>${record}${key}`;
   P ??= clone(D.profile);
   const resumes = [...new Set([...D.pdfs, P.resume, ...P.tracks.map(t => t.resume)].filter(Boolean))];
   const track = (t, i) => `<div class="card">
@@ -337,7 +343,7 @@ function profileTab() {
     <h2>Where to search</h2>${(P.areas || []).map(area).join("")}<button class="btn" data-add="areas">+ Add an area</button>
     <div class="savebar"><button class="btn primary" id="psave">Save profile</button>
       <button class="btn" id="pundo">Discard changes</button><span id="pmsg">${pMsg}</span></div>
-    ${key}`;
+    ${record}${key}`;
 }
 function bindProfile() {
   const keyBtn = document.getElementById("gks");
@@ -347,6 +353,17 @@ function bindProfile() {
                                                body: JSON.stringify({key: document.getElementById("gk").value})})).json();
     if (r.ok) { if (P) collect(); D.key = r.key; pMsg = ""; render(); document.getElementById("gkm").textContent = "Key works and is saved"; }
     else { m.className = "err"; m.textContent = r.error; }
+  };
+  const cand = document.getElementById("cand");
+  cand.oninput = () => { cDraft = cand.value; };
+  document.getElementById("cands").onclick = async () => {
+    let rec;
+    try { rec = JSON.parse(cand.value); } catch (e) { cMsg = `<span class="err">Not valid JSON: ${esc(e.message)}</span>`; return render(); }
+    const r = await fetch("/api/candidate", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({record: rec})});
+    const j = await r.json();
+    if (j.ok) { D.candidate = rec; cDraft = null; cMsg = `<span class="saved">Saved (the previous version is in candidate.old.json).</span>`; }
+    else cMsg = `<span class="err">Couldn't save: ${esc(j.error || r.status)}</span>`;
+    render();
   };
   if (!D.profile) return;
   document.querySelectorAll("[data-del]").forEach(b => b.onclick = () => {

@@ -42,6 +42,7 @@ USAGE = f"""jobsurfer: job-search bots. Your files live in {HOME}
   jobsurfer init                 one-time setup: copies your logged-in Chrome profile, asks for phone + Groq key,
                                  then builds your job-search profile
   jobsurfer profile              rebuild your job-search profile (keywords, filters, form answers) from your resume
+  jobsurfer profile --knowledge  rebuild only the candidate record (resume + knowledge/*.pdf)
   jobsurfer dashboard            open the dashboard: answer questions, see posts, applications and jobs to apply to by hand
   jobsurfer <bot> [options]      start a bot in the background, e.g.  jobsurfer linkedin-apply --limit 10
   jobsurfer status               which bots are running, how the last runs ended
@@ -325,7 +326,7 @@ def main():
         start(cmd, rest)
     elif cmd == "profile":
         from jobsurfer import intake
-        intake.run()
+        intake.run(rest)
     elif cmd == "dashboard":
         from jobsurfer import dashboard
         dashboard.serve()

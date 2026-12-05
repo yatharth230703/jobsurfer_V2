@@ -7,7 +7,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
-from jobsurfer import HOME, db, env, profile
+from jobsurfer import HOME, db, env, knowledge, profile
 
 PAGE = Path(__file__).with_name("dashboard.html")
 
@@ -24,6 +24,7 @@ def data():
         "connections": db.rows("SELECT * FROM connections ORDER BY time DESC"),
         "company_people": db.rows("SELECT company, who, url, card, rank FROM company_people"),
         "profile": json.loads(profile.PATH.read_text(encoding="utf-8")) if profile.PATH.exists() else None,
+        "candidate": knowledge.read(),
         "pdfs": sorted(f.name for f in HOME.glob("*.pdf")),
         "key": ("…" + env("GROQ_API_KEY")[-4:]) if env("GROQ_API_KEY") else "",  # the page never sees the whole key
     }
@@ -84,6 +85,9 @@ class Handler(BaseHTTPRequestHandler):
             elif self.path == "/api/profile":
                 p = req["profile"]
                 return self.send(200, {"ok": True, "bad": save_profile(p), "profile": p})
+            elif self.path == "/api/candidate":
+                knowledge.save(req["record"])
+                return self.send(200, {"ok": True})
             elif self.path == "/api/key":
                 key = str(req["key"]).strip()
                 err = save_key(key) if key else "Paste a key first."
