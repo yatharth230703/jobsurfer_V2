@@ -45,12 +45,19 @@ def chunks(text, size=9000):
     return [c for c in out if c]
 
 
+def _text(v):
+    """v as a stripped string (the AI writes years and grades as numbers too), or None."""
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return str(v)
+    return v.strip() or None if isinstance(v, str) else None
+
+
 def _strings(old, new):
     """old plus the strings in new it doesn't have yet (case ignored)."""
     out = list(old)
     seen = {s.lower() for s in out}
-    for s in new if isinstance(new, list) else []:
-        if isinstance(s, str) and s.strip() and s.lower() not in seen:
+    for s in map(_text, new) if isinstance(new, list) else []:
+        if s and s.strip() and s.lower() not in seen:
             seen.add(s.lower())
             out.append(s)
     return out
@@ -62,8 +69,7 @@ def _fill(target, part, shape):
         if isinstance(blank, list):
             target[k] = _strings(target.get(k) or [], part.get(k))
         else:
-            v = part.get(k)
-            target[k] = target.get(k) or (v.strip() or None if isinstance(v, str) else None)
+            target[k] = target.get(k) or _text(part.get(k))
 
 
 def merge(record, part):
@@ -189,7 +195,9 @@ def selftest():
     assert len(b["work"]) == 1 and b["work"][0]["end"] == "2026" and b["work"][0]["skills"] == ["SQL", "Kafka"]
     assert EMPTY == before and a["work"][0]["end"] is None  # merge never mutates its inputs
     assert merge(a, None) == a and merge(a, {"skills": ["Go"], "work": "x", "unknown": 1}) == a
-    assert valid(merge(a, {"work": [{"title": "QA", "skills": "SQL", "start": 2024}], "links": [None, 3]}))
+    n = merge(a, {"work": [{"title": "QA", "skills": "SQL", "start": 2024}], "links": [None, True],
+                  "education": [{"degree": "B.Tech", "grade": 8.5}]})
+    assert valid(n) and n["work"][1]["start"] == "2024" and n["education"][0]["grade"] == "8.5" and n["links"] == []
     assert not valid({**EMPTY, "skills": ["Python"]}) and not valid({"summary": None}) and valid(EMPTY)
     assert not valid({**EMPTY, "work": [{"title": "x", "skills": "SQL"}]}) and not valid(None)
     assert skill_key("Node.js") == skill_key("nodejs") and skill_key("C++") != skill_key("C")
@@ -225,6 +233,21 @@ def selftest():
             raise AssertionError("saved an invalid record")
         except ValueError:
             pass
+        real_ask, built = intake.ask_yes, []
+        real_build = intake.build_record
+        try:
+            intake.build_record = lambda: built.append(1)
+            intake.ask_yes = lambda text, default=True: default  # Enter
+            intake.refresh_record()
+            assert not built  # an existing (maybe hand-edited) record is kept unless the user says yes
+            intake.ask_yes = lambda text, default=True: True
+            intake.refresh_record()
+            PATH.unlink()
+            intake.ask_yes = None  # nothing to lose: no question
+            intake.refresh_record()
+            assert len(built) == 2
+        finally:
+            intake.ask_yes, intake.build_record = real_ask, real_build
         PATH.write_text("{broken")
         assert read() is None and skills() == set()
     finally:

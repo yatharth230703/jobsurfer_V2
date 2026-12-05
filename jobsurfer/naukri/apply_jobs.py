@@ -166,6 +166,12 @@ def close_drawer(page):
 
 
 # ---------------- apply ----------------
+def description(body):
+    """The job description part of the page text, or "" (never judge a job on menus and "Similar jobs")."""
+    i = body.lower().find("job description")
+    return body[i:][:6000] if i >= 0 else ""
+
+
 def apply_job(page, job, dry_run):
     page.goto(job["url"], wait_until="domcontentloaded")
     sr.check_session(page)
@@ -178,8 +184,7 @@ def apply_job(page, job, dry_run):
     if not btn:
         return "no_button"
     sr.read_profile(page)  # skim the description
-    body = page.evaluate("document.body.innerText")
-    job.update(site="Naukri", desc=body[body.find("Job description"):][:6000] if "Job description" in body else body[:6000])
+    job.update(site="Naukri", desc=description(page.evaluate("document.body.innerText")))
     verdict, reason = fit.check(job)
     print(f"     fit: {verdict}: {reason}")
     if verdict != "apply":
@@ -313,6 +318,8 @@ def selftest():
     assert answer("What is your gender identity?", "radio", ["Male", "Female"], job) in (None, "Male", "Female")
     assert DAILY_LIMIT.search("You have reached your daily apply limit") and SUCCESS.search("You have successfully applied to")
     assert {"skipped_fit", "fit_unchecked"} <= set(RETRY_STATUSES)
+    assert description("Menu\nJob Description\nBuild pipelines") == "Job Description\nBuild pipelines"
+    assert description("Menu\nSimilar jobs\nSales Intern") == ""  # no description -> not judged on page chrome
     print("selftest ok")
 
 

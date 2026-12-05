@@ -37,6 +37,15 @@ NOT_A_SKILL = {"of", "total", "work", "working", "relevant", "professional", "ov
                "time", "hands", "on", "in"}
 
 
+# words a total-experience question is made of; any other word means it asks about something in particular
+TOTAL_WORDS = NOT_A_SKILL | set("how many much what is are your the do you have a an please enter mention specify state share "
+                                "number no of experience exp year yrs so far till date now currently all together".split())
+
+
+def asks_total(q):
+    return set(re.findall(r"[a-z]+", re.sub(r"\([^)]*\)", " ", q.lower()))) <= TOTAL_WORDS
+
+
 def is_years(q):
     return bool(re.search(r"how many years|\byears?\b.*experience|experience.*\byears?\b", q, re.I | re.S))
 
@@ -315,8 +324,8 @@ def answer(q, kind, opts=()):
         return value
     if re.search(r"how many years|years of (work )?experience|experience (do you have|in years)|(total|relevant|work) (work )?experience"
                  r"|experience\W*\(?in years", ql) and p.get("experience_years") is not None:
-        if re.search(r"experience\s+(do you have\s+)?(in|with|using|of|on)\s+(?!years?\b|total\b)\w", ql):
-            return None  # "experience in Revit" is a skill question -> the AI, not the total
+        if not asks_total(q):
+            return None  # "experience as a Salesforce developer" and the like -> the AI, never the total by default
         n = p["experience_years"]
         value = years_option(opts, n) if choice else num(n)
         if value is not None:
@@ -348,6 +357,14 @@ def selftest():
         assert answer("Years of experience with nodejs", "text") == "1"
         assert answer("Years of experience with Python and Revit", "text") is None  # one unlisted -> the AI
         assert answer("How many years of Salesforce experience do you have?", "text") is None
+        for q in ("How many years of experience do you have working with Salesforce?",
+                  "How many years of experience do you have as a Salesforce developer?",
+                  "How many years have you worked with Salesforce?",
+                  "Relevant work experience in the Salesforce ecosystem (in years)"):
+            assert answer(q, "text") is None, q  # an unrecognised wording never gets the total -> the AI
+        for q in ("How many years of experience do you have?", "Total years of relevant work experience",
+                  "How many years of work experience do you have? *", "Experience (in years)"):
+            assert answer(q, "text") == "1", q
         assert skill_phrases("What is your total work experience? (in years)") == []
         assert skill_phrases("How many years of experience do you have?") == []
         assert skill_phrases("Total years of relevant experience") == []

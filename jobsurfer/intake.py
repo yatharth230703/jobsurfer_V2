@@ -253,6 +253,13 @@ def build_record():
     print(f"Saved {knowledge.PATH}: check it on `jobsurfer dashboard` -> Profile & key.")
 
 
+def refresh_record():
+    """build_record, but an existing record (the user may have edited it) is only replaced if they say so."""
+    if knowledge.PATH.exists() and not ask_yes(f"Rebuild {knowledge.PATH.name} too? Your edits to it would be replaced", False):
+        return
+    build_record()
+
+
 def run(argv=()):
     if "--knowledge" in argv:  # rebuild only the candidate record; profile.json stays as it is
         return build_record()
@@ -281,7 +288,7 @@ def run(argv=()):
     for t in p["tracks"]:
         print(f"  [{t['fit']:8}] {t['name']} ({len(t['search_queries'])}): {', '.join(t['search_queries'][:4])}...")
     try:
-        build_record()
+        refresh_record()
     except SystemExit as e:  # the profile is saved; the record can be built later
         print(f"{e}\nRun `jobsurfer profile --knowledge` to try again.")
     print('Opening it now: edit anything, set "on": false on a track to skip it, save. Bots pick up changes on their own.')
