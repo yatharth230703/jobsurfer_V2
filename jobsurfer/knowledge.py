@@ -29,8 +29,8 @@ Rules:
   skills, dates, employers or numbers.
 - skills: one entry for EVERY individual language, framework, library, tool or technique named anywhere. For a line such as
   "Languages: Python, Java" list Python and Java, never the heading.
-- work: every job, internship, research or leadership position under any heading, with its dates; its skills are the tools
-  its own text names.
+- work: every job, internship or research post, with its dates; its skills are the tools its own text names. Club,
+  society and college roles go in positions, not work, even when listed under Experience. Being a student is not a job.
 - publications: every paper or article, with where it appeared. positions: every position of responsibility (club,
   society or college roles). achievements: awards, ranks and other wins. Leave none of these out.
 - links: full web addresses only.
@@ -121,6 +121,33 @@ def _fill(target, part, shape):
             target[k] = target.get(k) or _text(part.get(k))
 
 
+def _month(v):
+    """'July 2024' and 'Jul 2024' -> 'jul2024'."""
+    v = str(v or "").lower()
+    m = re.search(r"([a-z]{3})[a-z]*\.?\s*(\d{4})", v)
+    return m[1] + m[2] if m else ("present" if "present" in v else None)
+
+
+def _words(v):
+    return {w for w in re.findall(r"[a-z]+", str(v or "").lower()) if len(w) >= 4}
+
+
+def _same(name, a, b):
+    """The same job or degree worded differently by two documents. Skills and projects match by name only."""
+    if name == "work":
+        dates = [(_month(i.get("start")), _month(i.get("end"))) for i in (a, b)]
+        if dates[0] != dates[1] or None in dates[0] or not _words(a.get("title")) & _words(b.get("title")):
+            return False
+        x, y = (re.sub(r"[^a-z]", "", str(i.get("company") or "").lower()) for i in (a, b))
+        return bool(x and y and (x.startswith(y) or y.startswith(x) or _words(a.get("company")) & _words(b.get("company"))))
+    if name == "education":
+        x, y = (re.split(r"[(,]", str(i.get("institute") or "").lower())[0].strip() for i in (a, b))
+        degrees = [str(i.get("degree") or "").lower()[:1] for i in (a, b)]  # B(achelor), M(aster), ...
+        years = [re.findall(r"\d{4}", str(i.get("end") or "")) for i in (a, b)]
+        return bool(x and x == y and degrees[0] and degrees[0] == degrees[1] and (not all(years) or years[0] == years[1]))
+    return False
+
+
 def merge(record, part):
     """A new record holding both; anything in part of the wrong type is ignored."""
     out = copy.deepcopy(record)
@@ -137,7 +164,7 @@ def merge(record, part):
                 item = {"name": item}
             if not isinstance(item, dict) or not any(ident(item)):
                 continue
-            target = index.get(ident(item))
+            target = index.get(ident(item)) or next((i for i in out[name] if _same(name, i, item)), None)
             if target is None:
                 target = copy.deepcopy(shape)
                 _fill(target, item, shape)
@@ -254,6 +281,28 @@ def selftest():
     assert extra["publications"] == ["A paper, IEEE 2026"] and extra["positions"] == ["President, Club"] and valid(extra)
     obj = merge(a, {"positions": [{"title": "President", "organization": "Club", "year": 2024, "x": None}, {}]})
     assert obj["positions"] == ["President, Club, 2024"] and valid(obj)  # the AI often sends objects for these
+    rule = PROMPT[PROMPT.index("- work:"):PROMPT.index("- publications:")]
+    assert "leadership" not in rule and "positions, not work" in rule and "student is not a job" in rule
+
+    def job(title, company, start, end):
+        return {"title": title, "company": company, "start": start, "end": end}
+
+    def count(name, *items):
+        return len(merge(EMPTY, {name: list(items)})[name])
+
+    # the resume and LinkedIn word the same job differently
+    assert count("work", job("Research Intern", "IIT Delhi", "July 2024", "Oct 2024"),
+                 job("Research Intern", "Indian Institute of Technology, Delhi", "Jul 2024", "Oct 2024")) == 1
+    assert count("work", job("AI Marketing Intern", "NewNative X LabLabAI", "Feb 2025", "Apr 2025"),
+                 job("AI Agent Engineering Intern", "New Native", "Feb 2025", "Apr 2025")) == 1
+    assert count("work", job("President", "Game Theory Society", "Aug 2024", "Aug 2025"),
+                 job("Joint Secretary", "Literary Society", "Aug 2024", "Aug 2025")) == 2
+    assert count("work", job("Research Intern", "IIT Delhi", "July 2024", "Oct 2024"),
+                 job("Research Intern", "IIT Delhi Labs", "Jan 2023", "Mar 2023")) == 2
+    school = {"degree": "B.Tech", "institute": "Delhi Technological University, New Delhi", "end": "2026"}
+    other = {"degree": "Bachelor of Technology", "institute": "Delhi Technological University (Formerly DCE)", "end": "Present"}
+    assert count("education", school, other) == 1
+    assert count("education", school, {**other, "degree": "M.Tech"}) == 2
     assert merge(a, None) == a and merge(a, {"skills": [3, ["Go"]], "work": "x", "unknown": 1}) == a
     assert [s["name"] for s in merge(a, {"skills": ["Go", "python"]})["skills"]] == ["Python", "Go"]  # plain strings count
     got = merge(EMPTY, {"links": ["LinkedIn", "Link", "https://x.dev/me", "github.com/me"]})["links"]
