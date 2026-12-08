@@ -27,7 +27,7 @@ BOTS = {
 ASK = {
     "linkedin-connect": [("--file", "CSV or JSON of LinkedIn profile URLs (Enter = every CSV in profile_data/)", False)],
     "linkedin-company-people": [
-        ("--file", "Path to the CSV or JSON of LinkedIn company URLs", True),
+        ("--file", "Path to a CSV or JSON of LinkedIn company URLs", True),
         ("--who", "What kind of employees do you want to connect with? (e.g. CTO / CEO / founder, or recruiter / HR)", True),
         ("--per-company", "How many people per company, 1-10", True)],
 }
@@ -141,12 +141,32 @@ def check_cap(bot, extra):
             f"--daily-cap {cap + 10}; LinkedIn may restrict accounts that send too many.")
 
 
+def company_default(flag, question, required):
+    """What Enter means for the company bot's questions: the list already loaded, the last 'who', 3 people."""
+    from jobsurfer import db
+    try:
+        n = db.rows("SELECT COUNT(*) AS n FROM company_list")[0]["n"]
+        last = (db.rows("SELECT who FROM company_people ORDER BY time DESC LIMIT 1") or [{}])[0].get("who")
+    except Exception:
+        return "", required, question
+    if flag == "--file" and n:
+        return "", False, f"{question}\n  ({n} companies are already loaded; Enter = carry on with them, or give a file to add more)"
+    if flag == "--who" and last:
+        return last, required, f"{question}\n  (Enter = {last!r})"
+    if flag == "--per-company":
+        return "3", required, f"{question} (Enter = 3)"
+    return "", required, question
+
+
 def ask_args(bot, extra):
     if "--selftest" in extra:
         return extra
     for flag, question, required in ASK.get(bot, []):
         if flag in extra or not sys.stdin.isatty():
             continue  # given on the command line, or no one to ask: the bot itself says what's missing
+        default = ""
+        if bot == "linkedin-company-people":
+            default, required, question = company_default(flag, question, required)
         while True:
             v = input(f"{question}: ").strip().strip("'\"")
             if flag == "--file" and v:
@@ -157,6 +177,7 @@ def ask_args(bot, extra):
             if flag == "--per-company" and not (v.isdigit() and 1 <= int(v) <= 10):
                 print("  a number from 1 to 10")
                 continue
+            v = v or default
             if v or not required:
                 break
         if v:

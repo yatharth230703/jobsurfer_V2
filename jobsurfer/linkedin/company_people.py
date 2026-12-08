@@ -3,6 +3,8 @@
 
     jobsurfer linkedin-company-people --file companies.csv --who "CTO / founder" --per-company 3
 
+The file is loaded into the database once; later runs carry on with the stored list (--file only adds to it).
+
 1. Groq turns --who into a few short title keywords (once per run).
 2. Each keyword loads <company>/people/?keywords=<kw> (LinkedIn's own employee filter); every card is collected.
 3. Groq ranks the full card texts (name, headline, mutuals) against --who, so "Head of Talent" can match "HR"
@@ -108,9 +110,21 @@ def log(company, who, c, rank_no, status, people=True):
         sr.log(c["url"], c["name"], status)
 
 
+def add_companies(urls):
+    """Load company URLs into the list the bot works through; returns how many were new."""
+    before = len(stored_companies())
+    for u in urls:
+        db.run("INSERT OR IGNORE INTO company_list (url, added) VALUES (?, ?)", u, db.now())
+    return len(stored_companies()) - before
+
+
+def stored_companies():
+    return [r["url"] for r in db.rows("SELECT url FROM company_list ORDER BY rowid")]
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--file", required=False, help="CSV or JSON with LinkedIn company URLs (any column / shape)")
+    ap.add_argument("--file", help="CSV or JSON with LinkedIn company URLs (any column / shape); loaded once, later runs continue the stored list")
     ap.add_argument("--who", help='who to connect with, e.g. "CTO / CEO / founder" or "recruiter / HR"')
     ap.add_argument("--per-company", type=int, default=3, help="people per company, 1-10")
     ap.add_argument("--daily-cap", type=int, default=sr.DAILY_CAP, help="max sent per day, shared with linkedin-connect")
@@ -123,13 +137,17 @@ def main():
     args = ap.parse_args()
     if args.selftest:
         return selftest()
-    if not (args.file and args.who):
-        ap.error("--file and --who are required")
+    if not args.who:
+        ap.error("--who is required")
     if not 1 <= args.per_company <= 10:
         ap.error("--per-company must be 1-10")
     who, k = args.who.strip(), args.per_company
 
-    companies = sr.read_urls(args.file, "company")
+    if args.file:
+        print(f"{add_companies(sr.read_urls(args.file, 'company'))} new companies loaded from the file")
+    companies = stored_companies()
+    if not companies:
+        ap.error("no companies loaded yet: give --file with a CSV or JSON of LinkedIn company URLs")
     sent, exhausted = {}, set()
     for r in db.rows("SELECT company, status FROM company_people WHERE who = ?", who):
         sent[r["company"]] = sent.get(r["company"], 0) + (r["status"] in DONE)
@@ -137,7 +155,7 @@ def main():
             exhausted.add(r["company"])
     todo = [c for c in companies if sent.get(c, 0) < k and c not in exhausted]
     left = args.daily_cap - sr.sent_today()
-    print(f"{len(companies)} companies in the file: {len(companies) - len(todo)} done "
+    print(f"{len(companies)} companies loaded: {len(companies) - len(todo)} done "
           f"({len(exhausted)} had too few matches), {len(todo)} to go; {max(left, 0)} of today's {args.daily_cap} left")
     if not todo or left <= 0:
         return
@@ -232,6 +250,16 @@ def selftest():
     assert rank(cards, "x", []) == [2, 0]
     assert sr.urls_in("https://www.linkedin.com/in/kathrinholzfurtner?miniProfileUrn=urn") == \
         ["https://www.linkedin.com/in/kathrinholzfurtner/"]
+    import sqlite3
+    real, db._conn = db._conn, sqlite3.connect(":memory:", isolation_level=None)
+    try:
+        db._conn.row_factory = sqlite3.Row
+        db._conn.executescript(db.SCHEMA)
+        urls = ["https://www.linkedin.com/company/b/", "https://www.linkedin.com/company/a/"]
+        assert add_companies(urls) == 2 and add_companies(urls + ["https://www.linkedin.com/company/c/"]) == 1
+        assert stored_companies() == [*urls, "https://www.linkedin.com/company/c/"]  # file order, nothing twice
+    finally:
+        db._conn = real
     print("selftest ok")
 
 

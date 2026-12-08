@@ -254,9 +254,9 @@ jobsurfer linkedin-company-people --file ~/companies.csv --who "CTO / CEO / foun
 jobsurfer linkedin-company-people --file ~/companies.json --who "recruiter / HR" --per-company 2 --dry-run
 ```
 
-It asks three questions:
+It asks three questions (Enter keeps the last answer):
 
-1. **Path to the CSV or JSON of LinkedIn company URLs.** Any shape again: every `linkedin.com/company/...` link is used.
+1. **Path to the CSV or JSON of LinkedIn company URLs.** Any shape again: every `linkedin.com/company/...` link is used. The companies are loaded into the database **once**; after that, Enter carries on with the stored list, and a file only adds new companies to it.
 2. **What kind of employees do you want to connect with?** Any roles, in your own words: `CTO / CEO / founder`, `recruiter / HR / talent acquisition`, `engineering manager for data teams`, `product designers`...
 3. **How many people per company** (1–10).
 
@@ -267,13 +267,13 @@ For each company:
 3. Groq reads the full card texts and ranks them against what you asked for. This catches people a keyword would miss, like a "Global Head of Talent" when you asked for HR. If Groq is unavailable, cards are ranked by word overlap instead.
 4. Working down the ranked list, the bot opens each profile and sends a connection request. If the person only offers **Follow**, it follows them. It stops once it has the number you asked for at that company.
 
-Your file isn't copied anywhere; it's read fresh on each run. What's stored in `jobsurfer.db` is the outcome for each person and company. That record is how a rerun with the same file and the same "who" answer carries on where it stopped:
+What's stored in `jobsurfer.db` is the company list and the outcome for each person and company. That is how every rerun carries on where the last one stopped (the daily cap of 20 means a long list takes many days), with no file needed after the first run:
 - companies that already have their K people are skipped;
 - companies that ran out of matching people are marked done and skipped too (add `--rescan` to look at them again, e.g. a few months later). A different "who" answer counts separately, so you can run *founders* and then *recruiters* over the same list. People any bot has already contacted are never contacted twice.
 
 | Option | Default | Meaning |
 |---|---|---|
-| `--file PATH` | (asked) | companies CSV/JSON |
+| `--file PATH` | (asked the first time) | companies CSV/JSON to add to the stored list |
 | `--who "..."` | (asked) | who to connect with |
 | `--per-company N` | 3 | people per company, 1–10 |
 | `--daily-cap N` | 20 | max sent per day, shared with `linkedin-connect` |
